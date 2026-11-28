@@ -147,8 +147,21 @@ test("Transactions: owner CRUD with ownerScope succeeds; unauth, cross-user, fut
       category: "ব্যবসা",
       note: "বিক্রয় আয়",
       date: "2026-11-20",
-      account: "bank",
+      account: "mobile_bank",
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    db.collection(`users/${ALICE_UID}/transactions`).doc("tx_1").update({
+      ownerScope: "member_m1",
+      type: "income",
+      amount: 1500.0,
+      category: "ব্যবসা",
+      note: "বিক্রয় আয়",
+      date: "2026-11-20",
+      account: "bank",
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 
