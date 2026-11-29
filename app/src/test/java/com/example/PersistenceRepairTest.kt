@@ -505,4 +505,140 @@ class PersistenceRepairTest {
         assertEquals(1, restartedVm.members.value.size)
         assertEquals("Rahim Mia Updated", restartedVm.members.value.single().name)
     }
+
+    @Test
+    fun staleEmptyPrefsRecoverFromVaultAndAtomicSavesPreserveConcurrentEntries() {
+        val localStore = LocalTransactionStore(context)
+        val memberStore = MemberStore(context)
+        val paymentStore = OnlinePaymentStore(context)
+        val takaStore = MemberTakaJomaStore(context)
+        val salesStore = MonthlySalesStore(context)
+        val syncPrefs = CloudSyncPrefsStore(context)
+
+        val vm = LocalHisabViewModel(
+            localStore = localStore,
+            memberStore = memberStore,
+            onlinePaymentStore = paymentStore,
+            takaJomaStore = takaStore,
+            monthlySalesStore = salesStore,
+            cloudSyncPrefs = syncPrefs
+        )
+
+        var txSaved = false
+        vm.saveTransaction(
+            editingId = null,
+            type = TxType.INCOME,
+            amount = 2200.0,
+            category = "Deposit",
+            note = "Initial Entry",
+            date = "2026-11-28",
+            account = AccountType.CASH
+        ) { txSaved = it }
+        assertTrue(txSaved)
+
+        var depositSaved = false
+        vm.submitMemberTakaJoma(
+            submissionId = "sub_vault_rev_1",
+            memberId = "m_vault_rev_1",
+            name = "Karim",
+            code = "K-101",
+            depot = "Rangpur",
+            bankName = "Cash",
+            amount = 1800.0,
+            date = "2026-11-28",
+            note = "Cash slip",
+            photoPath = "",
+            slipHash = "hash_vault_rev_1",
+            designation = "MPO",
+            area = "Sadar"
+        ) { depositSaved = it }
+        assertTrue(depositSaved)
+
+        var salesSaved = false
+        vm.saveMonthlySalesRecord(
+            editingId = null,
+            yearMonth = "2026-11",
+            code = "K-101",
+            name = "Karim",
+            tpSales = 15000.0,
+            tpPlusVat = 17250.0
+        ) { salesSaved = it }
+        assertTrue(salesSaved)
+
+        // Simulate stale/empty SharedPreferences overwrite with revision=0 while DurableLocalVault has newer revision
+        context.getSharedPreferences("hisab_local_transactions_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("transactions_json", "[]")
+            .putLong("transactions_updated_at", 0L)
+            .commit()
+        context.getSharedPreferences("hisab_member_taka_joma_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("submissions_json", "[]")
+            .putLong("submissions_updated_at", 0L)
+            .commit()
+        context.getSharedPreferences("hisab_monthly_sales_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("sales_records_json", "[]")
+            .putLong("sales_records_updated_at", 0L)
+            .commit()
+
+        assertEquals(2, LocalTransactionStore(context).loadAll().size)
+        assertEquals(1, MemberTakaJomaStore(context).loadAll().size)
+        assertEquals(1, MonthlySalesStore(context).loadAll().size)
+
+        // Simulate a concurrent background transaction write directly into LocalTransactionStore
+        val concurrentTx = HisabTransaction(
+            id = "concurrent_synced_tx",
+            userId = LocalTransactionStore.LOCAL_USER_ID,
+            type = TxType.EXPENSE.wireValue,
+            amount = 450.0,
+            category = "Transport",
+            note = "Concurrent Background Entry",
+            date = "2026-11-28",
+            account = AccountType.CASH.wireValue,
+            createdAt = Timestamp.now(),
+            updatedAt = Timestamp.now()
+        )
+        assertTrue(localStore.updateAtomic { it + concurrentTx }.isSuccess)
+
+        // Saving a new entry via ViewModel must preserve the concurrently written record
+        var secondTxSaved = false
+        vm.saveTransaction(
+            editingId = null,
+            type = TxType.INCOME,
+            amount = 950.0,
+            category = "Deposit",
+            note = "Second Entry",
+            date = "2026-11-28",
+            account = AccountType.BANK
+        ) { secondTxSaved = it }
+        assertTrue(secondTxSaved)
+
+        val reloadedIds = LocalTransactionStore(context).loadAll().map { it.id }.toSet()
+        assertTrue(reloadedIds.contains("concurrent_synced_tx"))
+        assertEquals(4, reloadedIds.size)
+
+        // Approval status update via tryUpdateApprovalStatus succeeds & persists
+        val rejectRes = takaStore.tryUpdateApprovalStatus(
+            submissionId = "sub_vault_rev_1",
+            status = com.example.model.TakaJomaStatus.REJECTED,
+            reviewedAtMs = 1_760_000_999_000L
+        )
+        assertTrue(rejectRes.isSuccess)
+        assertEquals(
+            com.example.model.TakaJomaStatus.REJECTED,
+            MemberTakaJomaStore(context).loadAll().single().resolvedStatus
+        )
+
+        // Explicit clears stay empty across subsequent SharedPreferences wipes
+        takaStore.saveAll(emptyList())
+        salesStore.saveAll(emptyList())
+        localStore.clearAll()
+        context.getSharedPreferences("hisab_local_transactions_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("hisab_member_taka_joma_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("hisab_monthly_sales_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        assertTrue(LocalTransactionStore(context).loadAll().isEmpty())
+        assertTrue(MemberTakaJomaStore(context).loadAll().isEmpty())
+        assertTrue(MonthlySalesStore(context).loadAll().isEmpty())
+    }
 }

@@ -24,6 +24,7 @@ import com.example.data.BackupExporter
 import com.example.data.CloudAutoSyncRepository
 import com.example.data.CloudSyncPrefsStore
 import com.example.data.CloudSyncUiState
+import com.example.data.DriveBackupCoordinator
 import com.example.data.DriveUnauthorizedException
 import com.example.data.GoogleDriveBackupClient
 import com.example.data.GoogleDriveBackupStatus
@@ -91,6 +92,7 @@ data class HisabUiControls(
     val reportMonth: String = BanglaFormatters.currentYearMonth(),
     val salesMonth: String = BanglaFormatters.currentYearMonth(),
     val isSaving: Boolean = false,
+    val lastSaveError: String? = null,
     val snackbarMessage: String? = null,
     val feedbackSequence: Long = 0L
 )
@@ -105,7 +107,8 @@ data class DriveUiState(
     val isSyncing: Boolean = false,
     val oauthConnected: Boolean = false,
     val safDocumentUri: String = "",
-    val safDisplayName: String = ""
+    val safDisplayName: String = "",
+    val needsReauth: Boolean = false
 )
 
 data class AiVoiceUiState(
@@ -188,6 +191,7 @@ class LocalHisabViewModel(
     } else {
         ownerUserId.removePrefix("member_").takeIf { it.isNotBlank() }
     }
+
     private val _members = MutableStateFlow(if (isAdminSession) memberStore.loadAll() else emptyList())
     val members: StateFlow<List<Member>> = _members.asStateFlow()
 
@@ -234,39 +238,154 @@ class LocalHisabViewModel(
     private val _aiCallCenterState = MutableStateFlow(AiCallCenterUiState())
     val aiCallCenterState: StateFlow<AiCallCenterUiState> = _aiCallCenterState.asStateFlow()
 
-    val cloudSyncState: StateFlow<CloudSyncUiState> = cloudSyncRepository?.syncState
-        ?: MutableStateFlow(CloudSyncUiState()).asStateFlow()
+    @Volatile
+    private var activeCloudRepo: CloudAutoSyncRepository? = cloudSyncRepository
+    private val _cloudSyncState = MutableStateFlow(
+        cloudSyncRepository?.syncState?.value ?: CloudSyncUiState(
+            autoSyncEnabled = cloudSyncPrefs?.isAutoSyncEnabled() ?: true,
+            pendingMutationsCount = cloudSyncPrefs?.getPendingMutationCount() ?: 0
+        )
+    )
+    val cloudSyncState: StateFlow<CloudSyncUiState> = _cloudSyncState.asStateFlow()
 
+    private var syncStateCollectJob: Job? = null
+    private var remoteUpdatesCollectJob: Job? = null
     private var lastSyncedDataSignature: String = ""
+    private var lastAutoBackupTriggeredSignature: String = ""
+    private var attemptedAutoRestoreFromDrive: Boolean = false
+    private var attemptedAutoRestoreFromSaf: Boolean = false
+
+    @Volatile
+    private var cachedAppContext: Context? = null
 
     init {
         lastSyncedDataSignature = computeDomainSignature()
         refreshAiCallCenterQueue()
-        cloudSyncRepository?.let { repo ->
-            viewModelScope.launch {
-                repo.remoteUpdates.collect {
-                    val beforeSig = lastSyncedDataSignature
-                    refreshSharedData()
-                    val afterSig = computeDomainSignature()
-                    if (afterSig != beforeSig) {
-                        lastSyncedDataSignature = afterSig
-                        notifyAdminDataChanged()
-                    }
+        maybeQueuePendingAutoBackup()
+        attachCloudSyncRepository(cloudSyncRepository)
+    }
+
+    fun attachCloudSyncRepository(repo: CloudAutoSyncRepository?) {
+        val sameInstance = repo === activeCloudRepo
+        activeCloudRepo = repo
+        if (repo == null) {
+            syncStateCollectJob?.cancel()
+            remoteUpdatesCollectJob?.cancel()
+            syncStateCollectJob = null
+            remoteUpdatesCollectJob = null
+            _cloudSyncState.value = CloudSyncUiState(
+                autoSyncEnabled = cloudSyncPrefs?.isAutoSyncEnabled() ?: true,
+                pendingMutationsCount = cloudSyncPrefs?.getPendingMutationCount() ?: 0
+            )
+            return
+        }
+        repo.refreshAuthMetadata()
+        _cloudSyncState.value = repo.syncState.value
+        if (sameInstance && syncStateCollectJob?.isActive == true && remoteUpdatesCollectJob?.isActive == true) {
+            return
+        }
+        syncStateCollectJob?.cancel()
+        remoteUpdatesCollectJob?.cancel()
+        syncStateCollectJob = viewModelScope.launch {
+            repo.syncState.collect { state ->
+                _cloudSyncState.value = state
+            }
+        }
+        remoteUpdatesCollectJob = viewModelScope.launch {
+            repo.remoteUpdates.collect {
+                val beforeSig = lastSyncedDataSignature
+                refreshSharedData()
+                val afterSig = computeDomainSignature()
+                if (afterSig != beforeSig) {
+                    lastSyncedDataSignature = afterSig
+                    notifyAdminDataChanged()
                 }
             }
         }
     }
 
     private fun computeDomainSignature(): String {
-        val txPart = allTransactions.joinToString(",") { "${it.id}:${it.updatedAt?.seconds ?: 0}:${it.amount}" }
-        val memberPart = _members.value.joinToString(",") { "${it.id}:${it.isActive}:${it.code}" }
-        val takaPart = takaJomaStore?.loadAll().orEmpty().joinToString(",") { "${it.id}:${it.approvalStatus}:${it.reviewedAtMs}" }
-        val salesPart = _monthlySales.value.joinToString(",") { "${it.id}:${it.tpSales}:${it.tpPlusVat}" }
+        val currentTx = localStore.loadAll()
+        val txPart = currentTx.joinToString(",") { "${it.id}:${it.updatedAt?.seconds ?: 0}:${it.amount}:${it.date}" }
+        val memberPart = memberStore.loadAll().joinToString(",") { "${it.id}:${it.isActive}:${it.code}:${it.passwordHash.hashCode()}" }
+        val takaPart = takaJomaStore?.loadAll().orEmpty().joinToString(",") { "${it.id}:${it.approvalStatus}:${it.reviewedAtMs}:${it.amount}" }
+        val salesPart = (monthlySalesStore?.loadAll() ?: _monthlySales.value).joinToString(",") { "${it.id}:${it.tpSales}:${it.tpPlusVat}" }
         return "${txPart.hashCode()}|${memberPart.hashCode()}|${takaPart.hashCode()}|${salesPart.hashCode()}"
     }
 
+    fun isLocalDataEmpty(): Boolean {
+        return localStore.loadAll().isEmpty() &&
+            memberStore.loadAll().isEmpty() &&
+            takaJomaStore?.loadAll().isNullOrEmpty() &&
+            (monthlySalesStore?.loadAll() ?: _monthlySales.value).isEmpty()
+    }
+
+    fun hasPendingDriveBackup(): Boolean {
+        val status = driveBackupStore?.loadStatus() ?: return false
+        if (!status.isConnected) return false
+        if (status.backupPending) return true
+        if (isLocalDataEmpty()) return false
+        if (status.lastBackupAtMs <= 0L) return true
+        val lastSig = status.lastBackedUpSignature
+        return lastSig.isBlank() || lastSig != computeDomainSignature()
+    }
+
+    fun attachContext(context: Context) {
+        val appContext = context.applicationContext
+        val wasNull = cachedAppContext == null
+        cachedAppContext = appContext
+        if (wasNull && isAdminSession) {
+            flushPendingDriveBackup(appContext)
+        }
+    }
+
+    fun flushPendingDriveBackup(context: Context) {
+        val appContext = context.applicationContext
+        cachedAppContext = appContext
+        if (!isAdminSession) return
+        val status = driveBackupStore?.loadStatus() ?: return
+        if (status.isConnected && status.autoBackupEnabled && hasPendingDriveBackup()) {
+            if (status.safDocumentUri.isNotBlank()) {
+                backupAllToSafUri(
+                    context = appContext,
+                    uriString = status.safDocumentUri,
+                    silent = true,
+                    emailHint = status.connectedEmail
+                )
+            }
+        }
+    }
+
+    private fun maybeQueuePendingAutoBackup() {
+        if (!isAdminSession) return
+        val status = driveBackupStore?.loadStatus() ?: return
+        if (!status.isConnected || !status.autoBackupEnabled) return
+        if (!hasPendingDriveBackup()) return
+        val sig = computeDomainSignature()
+        if (sig != lastAutoBackupTriggeredSignature || status.backupPending) {
+            lastAutoBackupTriggeredSignature = sig
+            _autoBackupRevision.update { it + 1 }
+        }
+        val appCtx = cachedAppContext
+        if (appCtx != null && status.safDocumentUri.isNotBlank()) {
+            backupAllToSafUri(
+                context = appCtx,
+                uriString = status.safDocumentUri,
+                silent = true,
+                emailHint = status.connectedEmail
+            )
+        }
+    }
+
+    fun markDriveNeedsReauth(needsReauth: Boolean) {
+        _driveState.update { state ->
+            if (state.needsReauth == needsReauth) state else state.copy(needsReauth = needsReauth)
+        }
+    }
+
     private fun pushCloudMutation(block: suspend CloudAutoSyncRepository.() -> Unit) {
-        val repo = cloudSyncRepository ?: return
+        val repo = activeCloudRepo ?: return
+        repo.refreshPendingState()
         if (!repo.isAutoSyncActive()) return
         viewModelScope.launch {
             repo.block()
@@ -274,7 +393,7 @@ class LocalHisabViewModel(
     }
 
     fun setCloudAutoSyncEnabled(enabled: Boolean) {
-        val repo = cloudSyncRepository ?: return
+        val repo = activeCloudRepo ?: return
         repo.setAutoSyncEnabled(enabled)
         showMessage(
             if (enabled) "Auto cloud sync enabled"
@@ -283,7 +402,7 @@ class LocalHisabViewModel(
     }
 
     fun syncCloudNow() {
-        val repo = cloudSyncRepository ?: return
+        val repo = activeCloudRepo ?: return
         viewModelScope.launch {
             val res = repo.syncAllNow()
             res.onSuccess {
@@ -313,6 +432,7 @@ class LocalHisabViewModel(
     }
 
     fun syncMemberToCloud(member: Member) {
+        driveBackupStore?.markBackupPending()
         cloudSyncPrefs?.markPendingUpsert(
             CloudAutoSyncRepository.COL_MEMBERS,
             CloudAutoSyncRepository.sanitizeId(member.id)
@@ -324,9 +444,24 @@ class LocalHisabViewModel(
 
     private fun notifyAdminDataChanged() {
         lastSyncedDataSignature = computeDomainSignature()
+        driveBackupStore?.markBackupPending()
         refreshAiCallCenterQueue()
-        if (isAdminSession && _driveState.value.isConnected && _driveState.value.autoBackupEnabled) {
+        val status = driveBackupStore?.loadStatus()
+        val isAutoActive = isAdminSession && (status?.isConnected == true || _driveState.value.isConnected) &&
+            (status?.autoBackupEnabled ?: _driveState.value.autoBackupEnabled)
+        if (isAutoActive) {
+            lastAutoBackupTriggeredSignature = lastSyncedDataSignature
             _autoBackupRevision.update { it + 1 }
+            val appCtx = cachedAppContext
+            val safUri = status?.safDocumentUri?.takeIf { it.isNotBlank() } ?: _driveState.value.safDocumentUri
+            if (appCtx != null && safUri.isNotBlank()) {
+                backupAllToSafUri(
+                    context = appCtx,
+                    uriString = safUri,
+                    silent = true,
+                    emailHint = status?.connectedEmail.orEmpty()
+                )
+            }
         }
     }
 
@@ -384,6 +519,7 @@ class LocalHisabViewModel(
                     )
                 }
             }
+            maybeQueuePendingAutoBackup()
         }
         refreshAiCallCenterQueue()
     }
@@ -462,6 +598,10 @@ class LocalHisabViewModel(
         }
     }
 
+    fun clearSaveError() {
+        _controls.update { it.copy(lastSaveError = null) }
+    }
+
     fun saveTransaction(
         editingId: String?,
         type: TxType,
@@ -473,57 +613,79 @@ class LocalHisabViewModel(
         onComplete: (Boolean) -> Unit
     ) {
         if (!isAdminSession && editingId != null) {
-            showMessage("Members are not allowed to edit transactions")
+            val msg = "Members are not allowed to edit transactions"
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
             onComplete(false)
             return
         }
+        _controls.update { it.copy(isSaving = true, lastSaveError = null) }
         val cleanCategory = category.trim()
         val cleanNote = note.trim().ifBlank { cleanCategory }
         val now = Timestamp.now()
-
         var savedTx: HisabTransaction? = null
-        val updatedAll = if (editingId == null) {
-            val created = HisabTransaction(
-                id = UUID.randomUUID().toString(),
-                userId = ownerUserId,
-                type = type.wireValue,
-                amount = amount,
-                category = cleanCategory,
-                note = cleanNote,
-                date = date,
-                account = account.wireValue,
-                createdAt = now,
-                updatedAt = now
-            )
-            savedTx = created
-            listOf(created) + allTransactions
-        } else {
-            allTransactions.map { existing ->
-                val isOwned = if (isAdminSession) {
-                    existing.userId == DEFAULT_ADMIN_OWNER_ID || existing.userId.isBlank()
-                } else {
-                    existing.userId == ownerUserId
+        var notFoundOnEdit = false
+        val writeResult = localStore.updateAtomic { currentAll ->
+            savedTx = null
+            notFoundOnEdit = false
+            if (editingId == null) {
+                val created = HisabTransaction(
+                    id = UUID.randomUUID().toString(),
+                    userId = ownerUserId,
+                    type = type.wireValue,
+                    amount = amount,
+                    category = cleanCategory,
+                    note = cleanNote,
+                    date = date,
+                    account = account.wireValue,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                savedTx = created
+                listOf(created) + currentAll
+            } else {
+                val mapped = currentAll.map { existing ->
+                    val isOwned = if (isAdminSession) {
+                        existing.userId == DEFAULT_ADMIN_OWNER_ID || existing.userId.isBlank()
+                    } else {
+                        existing.userId == ownerUserId
+                    }
+                    if (existing.id == editingId && isOwned) {
+                        existing.copy(
+                            type = type.wireValue,
+                            amount = amount,
+                            category = cleanCategory,
+                            note = cleanNote,
+                            date = date,
+                            account = account.wireValue,
+                            updatedAt = now
+                        ).also { savedTx = it }
+                    } else {
+                        existing
+                    }
                 }
-                if (existing.id == editingId && isOwned) {
-                    existing.copy(
-                        type = type.wireValue,
-                        amount = amount,
-                        category = cleanCategory,
-                        note = cleanNote,
-                        date = date,
-                        account = account.wireValue,
-                        updatedAt = now
-                    ).also { savedTx = it }
-                } else {
-                    existing
+                if (savedTx == null) {
+                    notFoundOnEdit = true
                 }
+                mapped
             }
-        }.sortedWith(
-            compareByDescending<HisabTransaction> { it.date }
-                .thenByDescending { it.createdAt?.seconds ?: 0L }
-        )
+        }
 
-        localStore.saveAll(updatedAll)
+        if (editingId != null && notFoundOnEdit) {
+            val msg = "Transaction not found or could not be edited."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
+            onComplete(false)
+            return
+        }
+        val updatedAll = writeResult.getOrNull()
+        if (updatedAll == null) {
+            val msg = "Could not save transaction to device storage. Please try again."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
+            onComplete(false)
+            return
+        }
         allTransactions = updatedAll
         _transactions.value = filterForOwner(updatedAll)
         savedTx?.let { tx ->
@@ -537,6 +699,8 @@ class LocalHisabViewModel(
         val submittedName = cleanNote.ifBlank { cleanCategory }.ifBlank { type.bnLabel }
         _controls.update {
             it.copy(
+                isSaving = false,
+                lastSaveError = null,
                 snackbarMessage = if (editingId == null) {
                     "$submittedName submitted successfully"
                 } else {
@@ -555,8 +719,14 @@ class LocalHisabViewModel(
         }
         val isOwned = transaction.userId == DEFAULT_ADMIN_OWNER_ID || transaction.userId.isBlank()
         if (!isOwned) return
-        val updatedAll = allTransactions.filterNot { it.id == transaction.id }
-        localStore.saveAll(updatedAll)
+        val writeResult = localStore.updateAtomic { currentAll ->
+            currentAll.filterNot { it.id == transaction.id }
+        }
+        val updatedAll = writeResult.getOrNull()
+        if (updatedAll == null) {
+            showMessage("Could not delete transaction from device storage.")
+            return
+        }
         allTransactions = updatedAll
         _transactions.value = filterForOwner(updatedAll)
         cloudSyncPrefs?.markPendingDelete(
@@ -574,11 +744,12 @@ class LocalHisabViewModel(
     }
 
     fun buildFullBackupJson(): String {
+        val currentTx = localStore.loadAll()
         val currentTakaJoma = takaJomaStore?.loadAll() ?: _takaJomaList.value
         val currentSales = monthlySalesStore?.loadAll() ?: _monthlySales.value
         val currentMembers = if (isAdminSession) memberStore.loadAll() else emptyList()
         return BackupExporter.buildFullAppBackupJson(
-            transactions = allTransactions,
+            transactions = currentTx,
             members = currentMembers,
             memberTakaJoma = currentTakaJoma,
             monthlySales = currentSales,
@@ -587,20 +758,44 @@ class LocalHisabViewModel(
         )
     }
 
-    fun restoreFromJson(jsonText: String): Boolean {
+    fun restoreFromJson(
+        jsonText: String,
+        triggerAutoBackup: Boolean = true,
+        mergeWithExistingLocal: Boolean = true
+    ): Boolean {
         if (!isAdminSession) return false
         val parsed = BackupExporter.parseFullAppBackupJson(jsonText)
         if (parsed.isFailure) {
             _controls.update {
-                it.copy(snackbarMessage = parsed.exceptionOrNull()?.message ?: "Please select a valid JSON backup")
+                it.copy(
+                    snackbarMessage = parsed.exceptionOrNull()?.message ?: "Please select a valid JSON backup",
+                    feedbackSequence = it.feedbackSequence + 1L
+                )
             }
             return false
         }
         val backup = parsed.getOrThrow()
+        val isBackupDataEmpty = backup.transactions.isEmpty() &&
+            backup.members.isEmpty() &&
+            backup.memberTakaJoma.isEmpty() &&
+            backup.monthlySales.isEmpty()
+        val hasCustomPaymentOrLink = !backup.memberAppDownloadUrl.isNullOrBlank() ||
+            (backup.onlinePaymentConfig?.accounts?.any { it.isEnabled || it.accountNumber.isNotBlank() } == true)
+        if (isBackupDataEmpty && (!isLocalDataEmpty() || !hasCustomPaymentOrLink)) {
+            _controls.update {
+                it.copy(
+                    snackbarMessage = "Selected backup file has no saved data yet. Your current entries were kept safe.",
+                    feedbackSequence = it.feedbackSequence + 1L
+                )
+            }
+            return false
+        }
         if (!backup.isFullSnapshot) {
             val now = Timestamp.now()
             val restored = backup.transactions.map { it.copy(userId = ownerUserId, createdAt = now, updatedAt = now) }
-            val combinedAll = (restored + allTransactions).sortedWith(
+            val existingLocal = localStore.loadAll()
+            val existingIds = restored.mapTo(HashSet()) { it.id }
+            val combinedAll = (restored + existingLocal.filterNot { it.id in existingIds }).sortedWith(
                 compareByDescending<HisabTransaction> { it.date }
                     .thenByDescending { it.createdAt?.seconds ?: 0L }
             )
@@ -614,14 +809,31 @@ class LocalHisabViewModel(
                 )
             }
             pushCloudMutation { restored.forEach { upsertTransaction(it) } }
-            notifyAdminDataChanged()
+            if (triggerAutoBackup) {
+                notifyAdminDataChanged()
+            } else {
+                val sig = computeDomainSignature()
+                lastSyncedDataSignature = sig
+                driveBackupStore?.clearBackupPending(sig)
+                refreshAiCallCenterQueue()
+            }
             _controls.update {
-                it.copy(snackbarMessage = "${restored.size} transactions restored")
+                it.copy(
+                    snackbarMessage = "${restored.size} transactions restored",
+                    feedbackSequence = it.feedbackSequence + 1L
+                )
             }
             return true
         }
 
-        val sortedTx = backup.transactions.sortedWith(
+        val currentLocalTx = localStore.loadAll()
+        val backupTxIds = backup.transactions.mapTo(HashSet()) { it.id }
+        val mergedTx = if (mergeWithExistingLocal && currentLocalTx.isNotEmpty()) {
+            backup.transactions + currentLocalTx.filterNot { it.id in backupTxIds }
+        } else {
+            backup.transactions
+        }
+        val sortedTx = mergedTx.sortedWith(
             compareByDescending<HisabTransaction> { it.date }
                 .thenByDescending { it.createdAt?.seconds ?: 0L }
         )
@@ -635,9 +847,16 @@ class LocalHisabViewModel(
             )
         }
 
-        memberStore.saveAll(backup.members)
+        val currentLocalMembers = memberStore.loadAll()
+        val backupMemberIds = backup.members.mapTo(HashSet()) { it.id }
+        val mergedMembers = if (mergeWithExistingLocal && currentLocalMembers.isNotEmpty()) {
+            backup.members + currentLocalMembers.filterNot { it.id in backupMemberIds }
+        } else {
+            backup.members
+        }
+        memberStore.saveAll(mergedMembers)
         _members.value = memberStore.loadAll()
-        backup.members.forEach {
+        mergedMembers.forEach {
             cloudSyncPrefs?.markPendingUpsert(
                 CloudAutoSyncRepository.COL_MEMBERS,
                 CloudAutoSyncRepository.sanitizeId(it.id)
@@ -645,9 +864,16 @@ class LocalHisabViewModel(
         }
 
         takaJomaStore?.let { store ->
-            store.saveAll(backup.memberTakaJoma)
+            val currentLocalTaka = store.loadAll()
+            val backupTakaIds = backup.memberTakaJoma.mapTo(HashSet()) { it.id }
+            val mergedTaka = if (mergeWithExistingLocal && currentLocalTaka.isNotEmpty()) {
+                backup.memberTakaJoma + currentLocalTaka.filterNot { it.id in backupTakaIds }
+            } else {
+                backup.memberTakaJoma
+            }
+            store.saveAll(mergedTaka)
             _takaJomaList.value = loadScopedTakaJoma()
-            backup.memberTakaJoma.forEach {
+            mergedTaka.forEach {
                 cloudSyncPrefs?.markPendingUpsert(
                     CloudAutoSyncRepository.COL_TAKA_JOMA,
                     CloudAutoSyncRepository.sanitizeId(it.id)
@@ -656,9 +882,16 @@ class LocalHisabViewModel(
         }
 
         monthlySalesStore?.let { store ->
-            store.saveAll(backup.monthlySales)
+            val currentLocalSales = store.loadAll()
+            val backupSalesIds = backup.monthlySales.mapTo(HashSet()) { it.id }
+            val mergedSales = if (mergeWithExistingLocal && currentLocalSales.isNotEmpty()) {
+                backup.monthlySales + currentLocalSales.filterNot { it.id in backupSalesIds }
+            } else {
+                backup.monthlySales
+            }
+            store.saveAll(mergedSales)
             _monthlySales.value = store.loadAll()
-            backup.monthlySales.forEach {
+            mergedSales.forEach {
                 cloudSyncPrefs?.markPendingUpsert(
                     CloudAutoSyncRepository.COL_MONTHLY_SALES,
                     CloudAutoSyncRepository.sanitizeId(it.id)
@@ -684,7 +917,22 @@ class LocalHisabViewModel(
         }
 
         pushCloudMutation { syncAllNow() }
-        notifyAdminDataChanged()
+
+        val mergedTakaSize = takaJomaStore?.loadAll()?.size ?: _takaJomaList.value.size
+        val mergedSalesSize = monthlySalesStore?.loadAll()?.size ?: _monthlySales.value.size
+        val localHadExtraEntries = (mergedTx.size > backup.transactions.size) ||
+            (mergedMembers.size > backup.members.size) ||
+            (mergedTakaSize > backup.memberTakaJoma.size) ||
+            (mergedSalesSize > backup.monthlySales.size)
+
+        if (triggerAutoBackup || localHadExtraEntries) {
+            notifyAdminDataChanged()
+        } else {
+            val sig = computeDomainSignature()
+            lastSyncedDataSignature = sig
+            driveBackupStore?.clearBackupPending(sig)
+            refreshAiCallCenterQueue()
+        }
         _controls.update {
             it.copy(
                 snackbarMessage = "All data restored (${backup.buildBanglaSummary()})",
@@ -697,45 +945,235 @@ class LocalHisabViewModel(
     fun completeDriveConnect(
         accessToken: String,
         hintEmail: String = "",
-        onUnauthorized: suspend () -> Unit = {}
+        silent: Boolean = false,
+        autoRestoreIfLocalEmpty: Boolean = true,
+        onUnauthorized: suspend () -> Unit = {},
+        onRefreshTokenAfter401: (suspend (String) -> com.example.data.DriveTokenResult)? = null,
+        onNeedsConsent: ((android.content.Intent, String) -> Unit)? = null
     ) {
         if (!isAdminSession) return
         viewModelScope.launch {
             _driveState.update { it.copy(isSyncing = true) }
-            val result = withContext(Dispatchers.IO) {
-                val fetchedEmail = GoogleDriveBackupClient.fetchUserEmail(accessToken).orEmpty()
-                val resolvedEmail = fetchedEmail.ifBlank { hintEmail.trim() }
-                val findRes = GoogleDriveBackupClient.findBackupFile(accessToken)
-                Triple(resolvedEmail, findRes.getOrNull(), findRes.exceptionOrNull())
+            var activeToken = accessToken
+            var resolvedEmail = hintEmail.trim()
+            var findRes = withContext(Dispatchers.IO) {
+                val fetchedEmail = GoogleDriveBackupClient.fetchUserEmail(activeToken).orEmpty()
+                if (fetchedEmail.isNotBlank()) resolvedEmail = fetchedEmail
+                GoogleDriveBackupClient.findBackupFile(activeToken)
             }
-            val (email, existingMeta, findErr) = result
+            if (findRes.exceptionOrNull() is DriveUnauthorizedException) {
+                onUnauthorized()
+                val retryToken = resolveRefreshedToken(
+                    resolvedEmail = resolvedEmail,
+                    onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                    silent = silent,
+                    onNeedsConsent = onNeedsConsent
+                )
+                if (retryToken != null) {
+                    activeToken = retryToken
+                    findRes = withContext(Dispatchers.IO) {
+                        val fetchedEmail = GoogleDriveBackupClient.fetchUserEmail(activeToken).orEmpty()
+                        if (fetchedEmail.isNotBlank()) resolvedEmail = fetchedEmail
+                        GoogleDriveBackupClient.findBackupFile(activeToken)
+                    }
+                } else {
+                    _driveState.update { it.copy(isSyncing = false) }
+                    return@launch
+                }
+            }
+            val findErr = findRes.exceptionOrNull()
             if (findErr is DriveUnauthorizedException) {
                 onUnauthorized()
-                _driveState.update { it.copy(isSyncing = false) }
-                showMessage(findErr.localizedMessage ?: "Google Drive authorization expired. Please reconnect.")
+                _driveState.update { it.copy(isSyncing = false, needsReauth = true) }
+                if (!silent) {
+                    showMessage(findErr.localizedMessage ?: "Google Drive authorization expired. Please reconnect.")
+                }
                 return@launch
             }
-            driveBackupStore?.saveConnectedAccount(email)
+
+            val existingMeta = findRes.getOrNull()
+            driveBackupStore?.saveConnectedAccount(resolvedEmail)
             if (existingMeta != null) {
                 driveBackupStore?.updateBackupMetadata(
                     fileId = existingMeta.id,
                     timestampMs = _driveState.value.lastBackupAtMs,
                     summary = _driveState.value.lastBackupSummary,
-                    email = email
+                    email = resolvedEmail,
+                    clearPending = false
                 )
             }
             _driveState.update { state ->
                 state.copy(
                     isConnected = true,
                     oauthConnected = true,
-                    connectedEmail = email.ifBlank { state.connectedEmail },
+                    connectedEmail = resolvedEmail.ifBlank { state.connectedEmail },
                     driveFileId = existingMeta?.id ?: state.driveFileId,
-                    isSyncing = false
+                    needsReauth = false
                 )
             }
+
+            if (existingMeta != null && autoRestoreIfLocalEmpty && isLocalDataEmpty()) {
+                val downloadRes = withContext(Dispatchers.IO) {
+                    GoogleDriveBackupClient.downloadFullBackup(activeToken, existingMeta.id)
+                }
+                downloadRes.onSuccess { (meta, jsonPayload) ->
+                    val restoredOk = restoreFromJson(jsonPayload, triggerAutoBackup = false)
+                    if (restoredOk) {
+                        val nowMs = System.currentTimeMillis()
+                        val summary = buildCurrentBackupSummary()
+                        val sig = computeDomainSignature()
+                        driveBackupStore?.updateBackupMetadata(
+                            fileId = meta.id,
+                            timestampMs = nowMs,
+                            summary = summary,
+                            email = resolvedEmail,
+                            backedUpSignature = sig
+                        )
+                        _driveState.update { state ->
+                            state.copy(
+                                isConnected = true,
+                                oauthConnected = true,
+                                connectedEmail = resolvedEmail.ifBlank { state.connectedEmail },
+                                driveFileId = meta.id,
+                                lastBackupAtMs = nowMs,
+                                lastBackupSummary = summary,
+                                isSyncing = false,
+                                needsReauth = false
+                            )
+                        }
+                        syncPersistedDriveConfigToCloud()
+                        showMessage("Google Drive connected & backup data restored")
+                        return@launch
+                    }
+                }
+            } else if (existingMeta == null && !isLocalDataEmpty()) {
+                val jsonPayload = buildFullBackupJson()
+                val summaryText = buildCurrentBackupSummary()
+                val uploadRes = withContext(Dispatchers.IO) {
+                    GoogleDriveBackupClient.uploadFullBackup(
+                        accessToken = activeToken,
+                        knownFileId = _driveState.value.driveFileId.takeIf { it.isNotBlank() },
+                        jsonPayload = jsonPayload
+                    )
+                }
+                uploadRes.onSuccess { meta ->
+                    val nowMs = System.currentTimeMillis()
+                    val sig = computeDomainSignature()
+                    driveBackupStore?.updateBackupMetadata(
+                        fileId = meta.id,
+                        timestampMs = nowMs,
+                        summary = summaryText,
+                        email = resolvedEmail,
+                        backedUpSignature = sig
+                    )
+                    _driveState.update { state ->
+                        state.copy(
+                            isConnected = true,
+                            oauthConnected = true,
+                            connectedEmail = resolvedEmail.ifBlank { state.connectedEmail },
+                            driveFileId = meta.id,
+                            lastBackupAtMs = nowMs,
+                            lastBackupSummary = summaryText,
+                            isSyncing = false,
+                            needsReauth = false
+                        )
+                    }
+                    syncPersistedDriveConfigToCloud()
+                    val emailText = if (resolvedEmail.isNotBlank()) " ($resolvedEmail)" else ""
+                    if (!silent) {
+                        showMessage("Google Drive connected & initial backup saved$emailText")
+                    }
+                    return@launch
+                }
+            }
+
+            _driveState.update { it.copy(isSyncing = false, needsReauth = false) }
             syncPersistedDriveConfigToCloud()
-            val emailText = if (email.isNotBlank()) " ($email)" else ""
-            showMessage("Google Drive connected$emailText")
+            if (hasPendingDriveBackup() && _driveState.value.autoBackupEnabled) {
+                maybeQueuePendingAutoBackup()
+            }
+            if (!silent) {
+                val emailText = if (resolvedEmail.isNotBlank()) " ($resolvedEmail)" else ""
+                showMessage("Google Drive connected$emailText")
+            }
+        }
+    }
+
+    fun restoreFromDriveIfLocalEmpty(
+        accessToken: String,
+        hintEmail: String = "",
+        onUnauthorized: suspend () -> Unit = {},
+        onRefreshTokenAfter401: (suspend (String) -> com.example.data.DriveTokenResult)? = null
+    ) {
+        if (!isAdminSession || attemptedAutoRestoreFromDrive || !isLocalDataEmpty()) return
+        attemptedAutoRestoreFromDrive = true
+        viewModelScope.launch {
+            _driveState.update { it.copy(isSyncing = true) }
+            val knownFileId = _driveState.value.driveFileId.takeIf { it.isNotBlank() }
+            var activeToken = accessToken
+            var email = _driveState.value.connectedEmail.ifBlank { hintEmail.trim() }
+            var downloadRes = withContext(Dispatchers.IO) {
+                if (email.isBlank()) {
+                    email = GoogleDriveBackupClient.fetchUserEmail(activeToken).orEmpty().ifBlank { hintEmail.trim() }
+                }
+                GoogleDriveBackupClient.downloadFullBackup(activeToken, knownFileId)
+            }
+            if (downloadRes.exceptionOrNull() is DriveUnauthorizedException) {
+                onUnauthorized()
+                val retryToken = resolveRefreshedToken(
+                    resolvedEmail = email,
+                    onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                    silent = true,
+                    onNeedsConsent = null
+                )
+                if (retryToken != null) {
+                    activeToken = retryToken
+                    downloadRes = withContext(Dispatchers.IO) {
+                        GoogleDriveBackupClient.downloadFullBackup(activeToken, knownFileId)
+                    }
+                }
+            }
+            downloadRes.onSuccess { (meta, jsonPayload) ->
+                if (!isLocalDataEmpty()) {
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = false) }
+                    return@onSuccess
+                }
+                val restoredOk = restoreFromJson(jsonPayload, triggerAutoBackup = false)
+                if (restoredOk) {
+                    val nowMs = System.currentTimeMillis()
+                    val summary = buildCurrentBackupSummary()
+                    val sig = computeDomainSignature()
+                    driveBackupStore?.updateBackupMetadata(
+                        fileId = meta.id,
+                        timestampMs = nowMs,
+                        summary = summary,
+                        email = email,
+                        backedUpSignature = sig
+                    )
+                    _driveState.update { state ->
+                        state.copy(
+                            isConnected = true,
+                            oauthConnected = true,
+                            connectedEmail = email.ifBlank { state.connectedEmail },
+                            driveFileId = meta.id,
+                            lastBackupAtMs = nowMs,
+                            lastBackupSummary = summary,
+                            isSyncing = false,
+                            needsReauth = false
+                        )
+                    }
+                    syncPersistedDriveConfigToCloud()
+                } else {
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = false) }
+                }
+            }.onFailure { err ->
+                if (err is DriveUnauthorizedException) {
+                    onUnauthorized()
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = true) }
+                } else {
+                    _driveState.update { it.copy(isSyncing = false) }
+                }
+            }
         }
     }
 
@@ -743,44 +1181,68 @@ class LocalHisabViewModel(
         accessToken: String,
         silent: Boolean = false,
         hintEmail: String = "",
-        onUnauthorized: suspend () -> Unit = {}
+        onUnauthorized: suspend () -> Unit = {},
+        onRefreshTokenAfter401: (suspend (String) -> com.example.data.DriveTokenResult)? = null,
+        onNeedsConsent: ((android.content.Intent, String) -> Unit)? = null
     ) {
         if (!isAdminSession) return
+        val knownFileId = _driveState.value.driveFileId.takeIf { it.isNotBlank() }
+        if (silent && isLocalDataEmpty() && (knownFileId != null || _driveState.value.lastBackupAtMs > 0L)) {
+            // Never silently overwrite an existing Drive backup with empty local state
+            return
+        }
         val jsonPayload = buildFullBackupJson()
-        val currentTaka = takaJomaStore?.loadAll() ?: _takaJomaList.value
-        val currentSales = monthlySalesStore?.loadAll() ?: _monthlySales.value
-        val summaryText = listOf(
-            "${allTransactions.size} transactions",
-            "${_members.value.size} members",
-            "${currentTaka.size} deposits",
-            "${currentSales.size} sales"
-        ).joinToString(" • ")
-
-        viewModelScope.launch {
-            _driveState.update { it.copy(isSyncing = true) }
-            val knownFileId = _driveState.value.driveFileId.takeIf { it.isNotBlank() }
-            val uploadOutcome = withContext(Dispatchers.IO) {
-                val email = if (_driveState.value.connectedEmail.isBlank()) {
-                    GoogleDriveBackupClient.fetchUserEmail(accessToken).orEmpty()
+        val summaryText = buildCurrentBackupSummary()
+        val sigAtBackup = computeDomainSignature()
+        _driveState.update { it.copy(isSyncing = true) }
+        DriveBackupCoordinator.runSerialized {
+            var activeToken = accessToken
+            var email = if (_driveState.value.connectedEmail.isBlank()) {
+                hintEmail.trim()
+            } else {
+                _driveState.value.connectedEmail
+            }
+            var uploadRes = withContext(Dispatchers.IO) {
+                if (email.isBlank()) {
+                    email = GoogleDriveBackupClient.fetchUserEmail(activeToken).orEmpty()
                         .ifBlank { hintEmail.trim() }
-                } else {
-                    _driveState.value.connectedEmail
                 }
-                val uploadRes = GoogleDriveBackupClient.uploadFullBackup(
-                    accessToken = accessToken,
+                GoogleDriveBackupClient.uploadFullBackup(
+                    accessToken = activeToken,
                     knownFileId = knownFileId,
                     jsonPayload = jsonPayload
                 )
-                email to uploadRes
             }
-            val (email, uploadRes) = uploadOutcome
+            if (uploadRes.exceptionOrNull() is DriveUnauthorizedException) {
+                onUnauthorized()
+                val retryToken = resolveRefreshedToken(
+                    resolvedEmail = email,
+                    onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                    silent = silent,
+                    onNeedsConsent = onNeedsConsent
+                )
+                if (retryToken != null) {
+                    activeToken = retryToken
+                    uploadRes = withContext(Dispatchers.IO) {
+                        GoogleDriveBackupClient.uploadFullBackup(
+                            accessToken = activeToken,
+                            knownFileId = knownFileId,
+                            jsonPayload = jsonPayload
+                        )
+                    }
+                } else {
+                    _driveState.update { it.copy(isSyncing = false) }
+                    return@runSerialized
+                }
+            }
             uploadRes.onSuccess { meta ->
                 val nowMs = System.currentTimeMillis()
                 driveBackupStore?.updateBackupMetadata(
                     fileId = meta.id,
                     timestampMs = nowMs,
                     summary = summaryText,
-                    email = email
+                    email = email,
+                    backedUpSignature = sigAtBackup
                 )
                 _driveState.update { state ->
                     state.copy(
@@ -790,7 +1252,8 @@ class LocalHisabViewModel(
                         driveFileId = meta.id,
                         lastBackupAtMs = nowMs,
                         lastBackupSummary = summaryText,
-                        isSyncing = false
+                        isSyncing = false,
+                        needsReauth = false
                     )
                 }
                 syncPersistedDriveConfigToCloud()
@@ -800,8 +1263,10 @@ class LocalHisabViewModel(
             }.onFailure { err ->
                 if (err is DriveUnauthorizedException) {
                     onUnauthorized()
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = true) }
+                } else {
+                    _driveState.update { it.copy(isSyncing = false) }
                 }
-                _driveState.update { it.copy(isSyncing = false) }
                 if (!silent) {
                     showMessage(err.localizedMessage ?: "Google Drive backup failed")
                 }
@@ -812,36 +1277,63 @@ class LocalHisabViewModel(
     fun restoreAllFromGoogleDrive(
         accessToken: String,
         hintEmail: String = "",
-        onUnauthorized: suspend () -> Unit = {}
+        onUnauthorized: suspend () -> Unit = {},
+        onRefreshTokenAfter401: (suspend (String) -> com.example.data.DriveTokenResult)? = null,
+        onNeedsConsent: ((android.content.Intent, String) -> Unit)? = null
     ) {
         if (!isAdminSession) return
         viewModelScope.launch {
             _driveState.update { it.copy(isSyncing = true) }
             val knownFileId = _driveState.value.driveFileId.takeIf { it.isNotBlank() }
-            val downloadOutcome = withContext(Dispatchers.IO) {
-                val email = if (_driveState.value.connectedEmail.isBlank()) {
-                    GoogleDriveBackupClient.fetchUserEmail(accessToken).orEmpty()
+            var activeToken = accessToken
+            var email = if (_driveState.value.connectedEmail.isBlank()) {
+                hintEmail.trim()
+            } else {
+                _driveState.value.connectedEmail
+            }
+            var downloadRes = withContext(Dispatchers.IO) {
+                if (email.isBlank()) {
+                    email = GoogleDriveBackupClient.fetchUserEmail(activeToken).orEmpty()
                         .ifBlank { hintEmail.trim() }
-                } else {
-                    _driveState.value.connectedEmail
                 }
-                val downloadRes = GoogleDriveBackupClient.downloadFullBackup(
-                    accessToken = accessToken,
+                GoogleDriveBackupClient.downloadFullBackup(
+                    accessToken = activeToken,
                     knownFileId = knownFileId
                 )
-                email to downloadRes
             }
-            val (email, downloadRes) = downloadOutcome
+            if (downloadRes.exceptionOrNull() is DriveUnauthorizedException) {
+                onUnauthorized()
+                val retryToken = resolveRefreshedToken(
+                    resolvedEmail = email,
+                    onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                    silent = false,
+                    onNeedsConsent = onNeedsConsent
+                )
+                if (retryToken != null) {
+                    activeToken = retryToken
+                    downloadRes = withContext(Dispatchers.IO) {
+                        GoogleDriveBackupClient.downloadFullBackup(
+                            accessToken = activeToken,
+                            knownFileId = knownFileId
+                        )
+                    }
+                } else {
+                    _driveState.update { it.copy(isSyncing = false) }
+                    return@launch
+                }
+            }
             downloadRes.onSuccess { (meta, jsonPayload) ->
-                val restoredOk = restoreFromJson(jsonPayload)
+                val restoredOk = restoreFromJson(jsonPayload, triggerAutoBackup = false)
                 if (restoredOk) {
                     val nowMs = System.currentTimeMillis()
-                    val summary = "${allTransactions.size} transactions • ${_members.value.size} members"
+                    val summary = buildCurrentBackupSummary()
+                    val sig = computeDomainSignature()
                     driveBackupStore?.updateBackupMetadata(
                         fileId = meta.id,
                         timestampMs = nowMs,
                         summary = summary,
-                        email = email
+                        email = email,
+                        backedUpSignature = sig
                     )
                     _driveState.update { state ->
                         state.copy(
@@ -851,21 +1343,65 @@ class LocalHisabViewModel(
                             driveFileId = meta.id,
                             lastBackupAtMs = nowMs,
                             lastBackupSummary = summary,
-                            isSyncing = false
+                            isSyncing = false,
+                            needsReauth = false
                         )
                     }
                     syncPersistedDriveConfigToCloud()
                 } else {
-                    _driveState.update { it.copy(isSyncing = false) }
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = false) }
                 }
             }.onFailure { err ->
                 if (err is DriveUnauthorizedException) {
                     onUnauthorized()
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = true) }
+                } else {
+                    _driveState.update { it.copy(isSyncing = false) }
                 }
-                _driveState.update { it.copy(isSyncing = false) }
                 showMessage(err.localizedMessage ?: "Failed to restore from Google Drive")
             }
         }
+    }
+
+    private suspend fun resolveRefreshedToken(
+        resolvedEmail: String,
+        onRefreshTokenAfter401: (suspend (String) -> com.example.data.DriveTokenResult)?,
+        silent: Boolean,
+        onNeedsConsent: ((android.content.Intent, String) -> Unit)?
+    ): String? {
+        val refresher = onRefreshTokenAfter401 ?: return null
+        return when (val refreshed = refresher(resolvedEmail)) {
+            is com.example.data.DriveTokenResult.Success -> {
+                _driveState.update { it.copy(needsReauth = false) }
+                refreshed.accessToken
+            }
+            is com.example.data.DriveTokenResult.NeedsConsent -> {
+                _driveState.update { it.copy(needsReauth = true) }
+                if (!silent) {
+                    onNeedsConsent?.invoke(refreshed.intent, refreshed.accountEmail)
+                }
+                null
+            }
+            is com.example.data.DriveTokenResult.Failure -> {
+                if (!silent) {
+                    showMessage(refreshed.message)
+                }
+                null
+            }
+        }
+    }
+
+    private fun buildCurrentBackupSummary(): String {
+        val currentTx = localStore.loadAll()
+        val currentTaka = takaJomaStore?.loadAll() ?: _takaJomaList.value
+        val currentSales = monthlySalesStore?.loadAll() ?: _monthlySales.value
+        val currentMembers = memberStore.loadAll()
+        return listOf(
+            "${currentTx.size} transactions",
+            "${currentMembers.size} members",
+            "${currentTaka.size} deposits",
+            "${currentSales.size} sales"
+        ).joinToString(" • ")
     }
 
     fun connectAndBackupSafUri(
@@ -875,13 +1411,34 @@ class LocalHisabViewModel(
     ) {
         if (!isAdminSession) return
         val appContext = context.applicationContext
+        cachedAppContext = appContext
         val uriString = uri.toString()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                GoogleDriveBackupClient.persistSafPermission(appContext, uri)
+            _driveState.update { it.copy(isSyncing = true) }
+            val perm = withContext(Dispatchers.IO) {
+                GoogleDriveBackupClient.persistSafPermissionWithDetails(appContext, uri)
             }
             val displayName = withContext(Dispatchers.IO) {
                 GoogleDriveBackupClient.resolveSafDisplayName(appContext, uri)
+            }
+            // If linking an existing Drive file that already holds saved entries while local storage is empty,
+            // restore those entries first so we never overwrite them with an empty snapshot.
+            if (isLocalDataEmpty()) {
+                val existingRead = withContext(Dispatchers.IO) {
+                    GoogleDriveBackupClient.readJsonFromSafUri(appContext, uriString)
+                }
+                existingRead.onSuccess { (_, existingJson) ->
+                    val parsedExisting = BackupExporter.parseFullAppBackupJson(existingJson).getOrNull()
+                    val existingHasData = parsedExisting != null && (
+                        parsedExisting.transactions.isNotEmpty() ||
+                            parsedExisting.members.isNotEmpty() ||
+                            parsedExisting.memberTakaJoma.isNotEmpty() ||
+                            parsedExisting.monthlySales.isNotEmpty()
+                        )
+                    if (existingHasData) {
+                        restoreFromJson(existingJson, triggerAutoBackup = false)
+                    }
+                }
             }
             driveBackupStore?.saveSafDocument(
                 uriString = uriString,
@@ -893,7 +1450,8 @@ class LocalHisabViewModel(
                     isConnected = true,
                     safDocumentUri = uriString,
                     safDisplayName = displayName,
-                    connectedEmail = state.connectedEmail.ifBlank { emailHint.trim() }
+                    connectedEmail = state.connectedEmail.ifBlank { emailHint.trim() },
+                    needsReauth = !perm.canWrite
                 )
             }
             backupAllToSafUri(
@@ -913,30 +1471,29 @@ class LocalHisabViewModel(
     ) {
         if (!isAdminSession || uriString.isBlank()) return
         val appContext = context.applicationContext
-        val jsonPayload = buildFullBackupJson()
-        val currentTaka = takaJomaStore?.loadAll() ?: _takaJomaList.value
-        val currentSales = monthlySalesStore?.loadAll() ?: _monthlySales.value
-        val summaryText = listOf(
-            "${allTransactions.size} transactions",
-            "${_members.value.size} members",
-            "${currentTaka.size} deposits",
-            "${currentSales.size} sales"
-        ).joinToString(" • ")
-
-        viewModelScope.launch {
-            _driveState.update { it.copy(isSyncing = true) }
-            val writeRes = withContext(Dispatchers.IO) {
-                GoogleDriveBackupClient.writeJsonToSafUri(appContext, uriString, jsonPayload)
-            }
-            writeRes.onSuccess { displayName ->
-                val nowMs = System.currentTimeMillis()
-                driveBackupStore?.updateSafBackupMetadata(
-                    uriString = uriString,
-                    displayName = displayName,
-                    timestampMs = nowMs,
-                    summary = summaryText,
-                    email = emailHint
+        cachedAppContext = appContext
+        if (silent && isLocalDataEmpty() && _driveState.value.lastBackupAtMs > 0L) {
+            return
+        }
+        DriveBackupCoordinator.enqueueSafBackup(
+            context = appContext,
+            uriString = uriString,
+            emailHint = emailHint,
+            silent = silent,
+            shouldSkipEmptyOverwrite = {
+                isLocalDataEmpty() && (driveBackupStore?.loadStatus()?.lastBackupAtMs ?: _driveState.value.lastBackupAtMs) > 0L
+            },
+            buildPayload = {
+                Triple(
+                    buildFullBackupJson(),
+                    buildCurrentBackupSummary(),
+                    computeDomainSignature()
                 )
+            },
+            onStarted = {
+                _driveState.update { it.copy(isSyncing = true) }
+            },
+            onSuccess = { displayName, nowMs, summaryText, _ ->
                 _driveState.update { state ->
                     state.copy(
                         isConnected = true,
@@ -945,17 +1502,93 @@ class LocalHisabViewModel(
                         connectedEmail = state.connectedEmail.ifBlank { emailHint.trim() },
                         lastBackupAtMs = nowMs,
                         lastBackupSummary = summaryText,
-                        isSyncing = false
+                        isSyncing = false,
+                        needsReauth = false
                     )
                 }
                 syncPersistedDriveConfigToCloud()
                 if (!silent) {
                     showMessage("Saved all data to Google Drive file ($displayName)")
                 }
-            }.onFailure { err ->
-                _driveState.update { it.copy(isSyncing = false) }
+            },
+            onFailure = { err ->
+                val isPermissionIssue = err is SecurityException ||
+                    err.message?.contains("denied", ignoreCase = true) == true ||
+                    err.message?.contains("permission", ignoreCase = true) == true ||
+                    err.message?.contains("read-only", ignoreCase = true) == true ||
+                    err.message?.contains("verify write", ignoreCase = true) == true ||
+                    err.message?.contains("empty after saving", ignoreCase = true) == true
+                _driveState.update {
+                    it.copy(
+                        isSyncing = false,
+                        needsReauth = it.needsReauth || isPermissionIssue || it.lastBackupAtMs == 0L
+                    )
+                }
                 if (!silent) {
                     showMessage(err.localizedMessage ?: "Backup to Google Drive file failed. Please relink the file.")
+                }
+            },
+            onSkipped = {
+                _driveState.update { it.copy(isSyncing = false) }
+            }
+        )
+    }
+
+    fun restoreFromSafIfLocalEmpty(context: Context) {
+        if (!isAdminSession || attemptedAutoRestoreFromSaf || !isLocalDataEmpty()) return
+        val status = driveBackupStore?.loadStatus() ?: return
+        val safUri = status.safDocumentUri.trim()
+        if (safUri.isEmpty()) return
+        attemptedAutoRestoreFromSaf = true
+        val appContext = context.applicationContext
+        cachedAppContext = appContext
+        viewModelScope.launch {
+            _driveState.update { it.copy(isSyncing = true) }
+            val readRes = withContext(Dispatchers.IO) {
+                GoogleDriveBackupClient.readJsonFromSafUri(appContext, safUri)
+            }
+            readRes.onSuccess { (displayName, jsonText) ->
+                if (!isLocalDataEmpty()) {
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = false) }
+                    return@onSuccess
+                }
+                val restoredOk = restoreFromJson(jsonText, triggerAutoBackup = false)
+                if (restoredOk) {
+                    val nowMs = System.currentTimeMillis()
+                    val summary = buildCurrentBackupSummary()
+                    val sig = computeDomainSignature()
+                    driveBackupStore.updateSafBackupMetadata(
+                        uriString = safUri,
+                        displayName = displayName,
+                        timestampMs = nowMs,
+                        summary = summary,
+                        email = status.connectedEmail,
+                        backedUpSignature = sig
+                    )
+                    _driveState.update { state ->
+                        state.copy(
+                            isConnected = true,
+                            safDocumentUri = safUri,
+                            safDisplayName = displayName.ifBlank { state.safDisplayName },
+                            lastBackupAtMs = nowMs,
+                            lastBackupSummary = summary,
+                            isSyncing = false,
+                            needsReauth = false
+                        )
+                    }
+                    syncPersistedDriveConfigToCloud()
+                } else {
+                    _driveState.update { it.copy(isSyncing = false, needsReauth = false) }
+                }
+            }.onFailure { err ->
+                val isPermissionIssue = err is SecurityException ||
+                    err.message?.contains("permission", ignoreCase = true) == true ||
+                    err.message?.contains("denied", ignoreCase = true) == true
+                _driveState.update {
+                    it.copy(
+                        isSyncing = false,
+                        needsReauth = it.needsReauth || isPermissionIssue
+                    )
                 }
             }
         }
@@ -972,41 +1605,62 @@ class LocalHisabViewModel(
         val uri = uriString.toUri()
         viewModelScope.launch {
             _driveState.update { it.copy(isSyncing = true) }
-            val readRes = withContext(Dispatchers.IO) {
-                if (persistPermission) {
-                    GoogleDriveBackupClient.persistSafPermission(appContext, uri)
+            val perm = if (persistPermission) {
+                withContext(Dispatchers.IO) {
+                    GoogleDriveBackupClient.persistSafPermissionWithDetails(appContext, uri)
                 }
+            } else {
+                null
+            }
+            val readRes = withContext(Dispatchers.IO) {
                 GoogleDriveBackupClient.readJsonFromSafUri(appContext, uriString)
             }
             readRes.onSuccess { (displayName, jsonText) ->
-                val restoredOk = restoreFromJson(jsonText)
+                val restoredOk = restoreFromJson(jsonText, triggerAutoBackup = false)
+                val existingSafUri = _driveState.value.safDocumentUri
+                val canWritePickedFile = perm?.canWrite ?: (existingSafUri == uriString)
+                val keepSaf = existingSafUri == uriString || (persistPermission && canWritePickedFile)
                 if (restoredOk) {
                     val nowMs = System.currentTimeMillis()
-                    val summary = "${allTransactions.size} transactions • ${_members.value.size} members"
-                    if (persistPermission || _driveState.value.safDocumentUri == uriString) {
+                    val summary = buildCurrentBackupSummary()
+                    val sig = computeDomainSignature()
+                    if (keepSaf) {
                         driveBackupStore?.updateSafBackupMetadata(
                             uriString = uriString,
                             displayName = displayName,
                             timestampMs = nowMs,
                             summary = summary,
-                            email = emailHint
+                            email = emailHint,
+                            backedUpSignature = sig,
+                            clearPending = !hasPendingDriveBackup()
                         )
                     }
                     _driveState.update { state ->
-                        val keepSaf = persistPermission || state.safDocumentUri == uriString
                         state.copy(
                             isConnected = state.isConnected || keepSaf,
                             safDocumentUri = if (keepSaf) uriString else state.safDocumentUri,
                             safDisplayName = if (keepSaf) displayName else state.safDisplayName,
                             connectedEmail = state.connectedEmail.ifBlank { emailHint.trim() },
-                            lastBackupAtMs = nowMs,
-                            lastBackupSummary = summary,
-                            isSyncing = false
+                            lastBackupAtMs = if (keepSaf) nowMs else state.lastBackupAtMs,
+                            lastBackupSummary = if (keepSaf) summary else state.lastBackupSummary,
+                            isSyncing = false,
+                            needsReauth = if (keepSaf) false else state.needsReauth
                         )
                     }
-                    syncPersistedDriveConfigToCloud()
+                    if (keepSaf) {
+                        syncPersistedDriveConfigToCloud()
+                    } else if (persistPermission && !canWritePickedFile && existingSafUri.isBlank()) {
+                        showMessage("Data restored! Tap 'Link Google Drive File' once so new entries auto-save to Drive.")
+                    }
                 } else {
-                    _driveState.update { it.copy(isSyncing = false) }
+                    _driveState.update { state ->
+                        state.copy(
+                            isSyncing = false,
+                            isConnected = state.isConnected || keepSaf,
+                            safDocumentUri = if (keepSaf) uriString else state.safDocumentUri,
+                            safDisplayName = if (keepSaf) displayName else state.safDisplayName
+                        )
+                    }
                 }
             }.onFailure { err ->
                 _driveState.update { it.copy(isSyncing = false) }
@@ -1089,9 +1743,12 @@ class LocalHisabViewModel(
         onComplete: (Boolean) -> Unit
     ) {
         if (!isAdminSession) {
+            val msg = "Only Admin can manage members."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
             onComplete(false)
             return
         }
+        _controls.update { it.copy(isSaving = true, lastSaveError = null) }
         val cleanName = name.trim().replace(Regex("\\s+"), " ")
         val cleanDesignation = designation.trim()
         val cleanPhone = phone.trim()
@@ -1102,84 +1759,131 @@ class LocalHisabViewModel(
         val cleanCode = code.trim().replace(Regex("\\s+"), " ")
         val cleanArea = area.trim()
         if (cleanCode.isEmpty()) {
-            showMessage("Please enter a member code")
+            val msg = "Please enter a member code"
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
+            onComplete(false)
+            return
+        }
+        if (cleanCode.length > 50) {
+            val msg = "Member code must be 50 characters or fewer."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
             onComplete(false)
             return
         }
         if (cleanName.isEmpty()) {
-            showMessage("Please enter the member name")
+            val msg = "Please enter the member name"
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
             onComplete(false)
             return
         }
-
         val conflictsAdmin = cleanCode.equals(reservedAdminLoginId.trim(), ignoreCase = true) ||
             cleanCode.equals(AppLockCredentialStore.DEFAULT_LOGIN_ID, ignoreCase = true)
-        val conflictsMember = _members.value.any { other ->
-            other.id != editingId &&
-                other.code.trim().replace(Regex("\\s+"), " ").equals(cleanCode, ignoreCase = true)
-        }
-        if (conflictsAdmin || conflictsMember) {
-            showMessage("An account already exists with this Code (Login ID). Please use a different code.")
+        if (conflictsAdmin) {
+            val msg = "An account already exists with this Code (Login ID). Please use a different code."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
             onComplete(false)
             return
         }
 
+        val targetId = editingId ?: UUID.randomUUID().toString()
+        val syncDocId = CloudAutoSyncRepository.sanitizeId(targetId)
+        val wasAlreadyPending = cloudSyncPrefs?.getPendingUpserts(CloudAutoSyncRepository.COL_MEMBERS)
+            ?.contains(syncDocId) == true
+        cloudSyncPrefs?.markPendingUpsert(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+
+        var validationFailureMessage: String? = null
         var savedMember: Member? = null
-        val updated = if (editingId == null) {
-            val defaultHash = PasswordHasher.hashPassword(cleanCode, minLength = 1)
-            val created = Member(
-                id = UUID.randomUUID().toString(),
-                name = cleanName,
-                designation = cleanDesignation,
-                phone = cleanPhone,
-                depot = cleanDepot,
-                code = cleanCode,
-                area = cleanArea,
-                isActive = isActive,
-                passwordHash = defaultHash,
-                isDefaultPassword = true,
-                email = cleanEmail,
-                address = cleanAddress,
-                joiningDate = cleanJoiningDate.ifBlank { BanglaFormatters.todayIso() }
-            )
-            savedMember = created
-            _members.value + created
-        } else {
-            _members.value.map { existing ->
-                if (existing.id == editingId) {
-                    val refreshedHash = if (existing.isDefaultPassword || existing.passwordHash.isBlank()) {
-                        PasswordHasher.hashPassword(cleanCode, minLength = 1)
+        val writeResult = memberStore.updateAtomic { currentMembers ->
+            val conflictsMember = currentMembers.any { other ->
+                other.id != editingId &&
+                    other.code.trim().replace(Regex("\\s+"), " ").equals(cleanCode, ignoreCase = true)
+            }
+            if (conflictsMember) {
+                validationFailureMessage = "An account already exists with this Code (Login ID). Please use a different code."
+                return@updateAtomic currentMembers
+            }
+            if (editingId == null) {
+                val defaultHash = PasswordHasher.hashPassword(cleanCode, minLength = 1)
+                val created = Member(
+                    id = targetId,
+                    name = cleanName,
+                    designation = cleanDesignation,
+                    phone = cleanPhone,
+                    depot = cleanDepot,
+                    code = cleanCode,
+                    area = cleanArea,
+                    isActive = isActive,
+                    passwordHash = defaultHash,
+                    isDefaultPassword = true,
+                    email = cleanEmail,
+                    address = cleanAddress,
+                    joiningDate = cleanJoiningDate.ifBlank { BanglaFormatters.todayIso() }
+                )
+                savedMember = created
+                currentMembers + created
+            } else {
+                val updatedList = currentMembers.map { existing ->
+                    if (existing.id == editingId) {
+                        val refreshedHash = if (existing.isDefaultPassword || existing.passwordHash.isBlank()) {
+                            PasswordHasher.hashPassword(cleanCode, minLength = 1)
+                        } else {
+                            existing.passwordHash
+                        }
+                        existing.copy(
+                            name = cleanName,
+                            designation = cleanDesignation,
+                            phone = cleanPhone,
+                            depot = cleanDepot,
+                            code = cleanCode,
+                            area = cleanArea,
+                            isActive = isActive,
+                            passwordHash = refreshedHash,
+                            email = cleanEmail,
+                            address = cleanAddress,
+                            joiningDate = cleanJoiningDate
+                        ).also { savedMember = it }
                     } else {
-                        existing.passwordHash
+                        existing
                     }
-                    existing.copy(
-                        name = cleanName,
-                        designation = cleanDesignation,
-                        phone = cleanPhone,
-                        depot = cleanDepot,
-                        code = cleanCode,
-                        area = cleanArea,
-                        isActive = isActive,
-                        passwordHash = refreshedHash,
-                        email = cleanEmail,
-                        address = cleanAddress,
-                        joiningDate = cleanJoiningDate
-                    ).also { savedMember = it }
+                }
+                if (savedMember == null) {
+                    validationFailureMessage = "Member record not found."
+                    currentMembers
                 } else {
-                    existing
+                    updatedList
                 }
             }
         }
-        memberStore.saveAll(updated)
-        _members.value = updated
-        savedMember?.let { m ->
-            cloudSyncPrefs?.markPendingUpsert(
-                CloudAutoSyncRepository.COL_MEMBERS,
-                CloudAutoSyncRepository.sanitizeId(m.id)
-            )
-            pushCloudMutation { upsertMember(m) }
+        val failureMsg = validationFailureMessage
+        if (failureMsg != null) {
+            if (!wasAlreadyPending) {
+                cloudSyncPrefs?.clearPendingUpsert(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+            }
+            _controls.update { it.copy(isSaving = false, lastSaveError = failureMsg) }
+            showMessage(failureMsg)
+            onComplete(false)
+            return
         }
+        val updated = writeResult.getOrNull()
+        val persistedMember = savedMember
+        if (writeResult.isFailure || updated == null || persistedMember == null) {
+            if (!wasAlreadyPending) {
+                cloudSyncPrefs?.clearPendingUpsert(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+            }
+            val msg = "Could not save member to device storage. Please try again."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
+            onComplete(false)
+            return
+        }
+        _members.value = updated
+        pushCloudMutation { upsertMember(persistedMember) }
         notifyAdminDataChanged()
+        _controls.update { it.copy(isSaving = false, lastSaveError = null) }
         showMessage(
             if (editingId == null) {
                 "$cleanName added successfully (Login ID & Password: $cleanCode)"
@@ -1192,39 +1896,56 @@ class LocalHisabViewModel(
 
     fun toggleMemberActive(memberId: String, isActive: Boolean) {
         if (!isAdminSession) return
+        val syncDocId = CloudAutoSyncRepository.sanitizeId(memberId)
+        val wasAlreadyPending = cloudSyncPrefs?.getPendingUpserts(CloudAutoSyncRepository.COL_MEMBERS)
+            ?.contains(syncDocId) == true
+        cloudSyncPrefs?.markPendingUpsert(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
         var target: Member? = null
-        val updated = _members.value.map { member ->
-            if (member.id == memberId) {
-                member.copy(isActive = isActive).also { target = it }
-            } else {
-                member
+        val writeResult = memberStore.updateAtomic { currentMembers ->
+            currentMembers.map { member ->
+                if (member.id == memberId) {
+                    member.copy(isActive = isActive).also { target = it }
+                } else {
+                    member
+                }
             }
         }
-        memberStore.saveAll(updated)
-        _members.value = updated
-        target?.let { m ->
-            cloudSyncPrefs?.markPendingUpsert(
-                CloudAutoSyncRepository.COL_MEMBERS,
-                CloudAutoSyncRepository.sanitizeId(m.id)
-            )
-            pushCloudMutation { upsertMember(m) }
+        val persistedTarget = target
+        val updated = writeResult.getOrNull()
+        if (writeResult.isFailure || updated == null || persistedTarget == null) {
+            if (!wasAlreadyPending) {
+                cloudSyncPrefs?.clearPendingUpsert(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+            }
+            if (writeResult.isFailure) {
+                showMessage("Could not update member status in device storage.")
+            }
+            return
         }
+        _members.value = updated
+        pushCloudMutation { upsertMember(persistedTarget) }
         notifyAdminDataChanged()
     }
 
     fun resetMemberPassword(memberId: String) {
         if (!isAdminSession) return
-        val target = _members.value.firstOrNull { it.id == memberId }
+        val target = _members.value.firstOrNull { it.id == memberId } ?: memberStore.findById(memberId)
         if (target != null && target.code.isBlank()) {
             showMessage("Please set the member Code before resetting the password")
             return
         }
-        val resetMember = memberStore.resetMemberPasswordToDefault(memberId) ?: return
-        _members.value = _members.value.map { if (it.id == memberId) resetMember else it }
-        cloudSyncPrefs?.markPendingUpsert(
-            CloudAutoSyncRepository.COL_MEMBERS,
-            CloudAutoSyncRepository.sanitizeId(resetMember.id)
-        )
+        val syncDocId = CloudAutoSyncRepository.sanitizeId(memberId)
+        val wasAlreadyPending = cloudSyncPrefs?.getPendingUpserts(CloudAutoSyncRepository.COL_MEMBERS)
+            ?.contains(syncDocId) == true
+        cloudSyncPrefs?.markPendingUpsert(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+        val resetMember = memberStore.resetMemberPasswordToDefault(memberId)
+        if (resetMember == null) {
+            if (!wasAlreadyPending) {
+                cloudSyncPrefs?.clearPendingUpsert(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+            }
+            showMessage("Could not reset member password.")
+            return
+        }
+        _members.value = memberStore.loadAll()
         pushCloudMutation { upsertMember(resetMember) }
         notifyAdminDataChanged()
         showMessage("${resetMember.name}'s password has been reset to '${resetMember.code}'")
@@ -1232,13 +1953,18 @@ class LocalHisabViewModel(
 
     fun deleteMember(member: Member) {
         if (!isAdminSession) return
-        val updated = _members.value.filterNot { it.id == member.id }
-        memberStore.saveAll(updated)
+        val syncDocId = CloudAutoSyncRepository.sanitizeId(member.id)
+        cloudSyncPrefs?.markPendingDelete(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+        val writeResult = memberStore.updateAtomic { currentMembers ->
+            currentMembers.filterNot { it.id == member.id }
+        }
+        val updated = writeResult.getOrNull()
+        if (writeResult.isFailure || updated == null) {
+            cloudSyncPrefs?.clearPendingDelete(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
+            showMessage("Could not delete member from device storage.")
+            return
+        }
         _members.value = updated
-        cloudSyncPrefs?.markPendingDelete(
-            CloudAutoSyncRepository.COL_MEMBERS,
-            CloudAutoSyncRepository.sanitizeId(member.id)
-        )
         pushCloudMutation { deleteMember(member.id) }
         notifyAdminDataChanged()
         showMessage("Member deleted")
@@ -1247,7 +1973,10 @@ class LocalHisabViewModel(
     fun setOnlinePaymentEnabled(enabled: Boolean) {
         if (!isAdminSession) return
         val updated = _onlinePaymentConfig.value.copy(isOnlinePaymentEnabled = enabled)
-        onlinePaymentStore.save(updated)
+        if (!onlinePaymentStore.saveVerified(updated)) {
+            showMessage("Could not save payment settings.")
+            return
+        }
         _onlinePaymentConfig.value = updated
         cloudSyncPrefs?.markPendingUpsert(
             CloudAutoSyncRepository.COL_APP_CONFIG,
@@ -1264,7 +1993,10 @@ class LocalHisabViewModel(
             if (account.id == accountId) account.copy(isEnabled = enabled) else account
         }
         val updated = _onlinePaymentConfig.value.copy(accounts = updatedAccounts)
-        onlinePaymentStore.save(updated)
+        if (!onlinePaymentStore.saveVerified(updated)) {
+            showMessage("Could not update payment method.")
+            return
+        }
         _onlinePaymentConfig.value = updated
         cloudSyncPrefs?.markPendingUpsert(
             CloudAutoSyncRepository.COL_APP_CONFIG,
@@ -1293,7 +2025,10 @@ class LocalHisabViewModel(
             }
         }
         val updated = _onlinePaymentConfig.value.copy(accounts = updatedAccounts)
-        onlinePaymentStore.save(updated)
+        if (!onlinePaymentStore.saveVerified(updated)) {
+            showMessage("Could not save payment account to device storage.")
+            return
+        }
         _onlinePaymentConfig.value = updated
         cloudSyncPrefs?.markPendingUpsert(
             CloudAutoSyncRepository.COL_APP_CONFIG,
@@ -1313,6 +2048,12 @@ class LocalHisabViewModel(
         note: String,
         onComplete: (Boolean) -> Unit
     ) {
+        val targetAccount = when (channel) {
+            PaymentChannel.BKASH,
+            PaymentChannel.NAGAD,
+            PaymentChannel.ROCKET -> AccountType.MOBILE_BANK
+            PaymentChannel.BANK -> AccountType.BANK
+        }
         saveTransaction(
             editingId = null,
             type = type,
@@ -1320,7 +2061,7 @@ class LocalHisabViewModel(
             category = "Online Payment (${channel.title})",
             note = note.trim().ifBlank { "${channel.title} Payment" },
             date = BanglaFormatters.todayIso(),
-            account = AccountType.BANK,
+            account = targetAccount,
             onComplete = onComplete
         )
     }
@@ -1343,9 +2084,12 @@ class LocalHisabViewModel(
     ) {
         val store = takaJomaStore
         if (store == null) {
+            val msg = "Deposit storage is unavailable."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
             onComplete(false)
             return
         }
+        _controls.update { it.copy(isSaving = true, lastSaveError = null) }
         val effectiveMemberId = if (isAdminSession) {
             memberId.ifBlank { "admin_manual" }
         } else {
@@ -1360,7 +2104,9 @@ class LocalHisabViewModel(
         val cleanBank = bankName.trim()
         val cleanPhotoPath = photoPath.trim()
         if (cleanName.isEmpty() || cleanCode.isEmpty() || cleanDepot.isEmpty() || amount <= 0.0) {
-            showMessage("Please fill in name, code, depot, and a valid amount")
+            val msg = "Please fill in name, code, depot, and a valid amount"
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
             onComplete(false)
             return
         }
@@ -1415,6 +2161,7 @@ class LocalHisabViewModel(
                     linkedTx?.let { upsertTransaction(it) }
                 }
                 notifyAdminDataChanged()
+                _controls.update { it.copy(isSaving = false, lastSaveError = null) }
                 val depositLabel = if (cleanBank.isNotBlank()) "$cleanName ($cleanBank)" else cleanName
                 showMessage(
                     if (isAdminSession) {
@@ -1426,7 +2173,9 @@ class LocalHisabViewModel(
                 onComplete(true)
             }
             .onFailure { err ->
-                showMessage(err.localizedMessage ?: "This slip has already been submitted. Duplicate slips are not allowed.")
+                val msg = err.localizedMessage ?: "This slip has already been submitted. Duplicate slips are not allowed."
+                _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+                showMessage(msg)
                 onComplete(false)
             }
     }
@@ -1442,7 +2191,12 @@ class LocalHisabViewModel(
     fun setMemberTakaJomaStatus(entry: MemberTakaJoma, status: TakaJomaStatus) {
         if (!isAdminSession) return
         val store = takaJomaStore ?: return
-        val updatedSubmissions = store.updateApprovalStatus(entry.id, status)
+        val updatedSubmissions = store.tryUpdateApprovalStatus(entry.id, status).getOrElse { err ->
+            val msg = err.localizedMessage ?: "Could not save deposit approval status."
+            _controls.update { it.copy(lastSaveError = msg) }
+            showMessage(msg)
+            return
+        }
         val reviewedEntry = updatedSubmissions.firstOrNull { it.id == entry.id }
             ?: entry.copy(approvalStatus = status.wireValue)
         var linkedTx: HisabTransaction? = null
@@ -1451,6 +2205,13 @@ class LocalHisabViewModel(
                 entry = reviewedEntry,
                 txDate = BanglaFormatters.todayIso()
             )
+            if (linkedTx == null) {
+                val msg = "Deposit approved, but ledger entry could not be saved to device storage."
+                _takaJomaList.value = loadScopedTakaJoma()
+                _controls.update { it.copy(lastSaveError = msg) }
+                showMessage(msg)
+                return
+            }
         } else {
             removeLinkedTakaJomaTransaction(entry.id)
         }
@@ -1493,10 +2254,17 @@ class LocalHisabViewModel(
             return
         }
         val store = takaJomaStore ?: return
-        store.deleteSubmission(
+        val deleteResult = store.tryDeleteSubmission(
             submissionId = entry.id,
             requesterMemberId = null
         )
+        if (deleteResult.isFailure) {
+            val msg = deleteResult.exceptionOrNull()?.localizedMessage
+                ?: "Could not delete deposit record from device storage."
+            _controls.update { it.copy(lastSaveError = msg) }
+            showMessage(msg)
+            return
+        }
         removeLinkedTakaJomaTransaction(entry.id)
         _takaJomaList.value = loadScopedTakaJoma()
         cloudSyncPrefs?.markPendingDelete(
@@ -1518,33 +2286,41 @@ class LocalHisabViewModel(
     private fun upsertApprovedTakaJomaTransaction(
         entry: MemberTakaJoma,
         txDate: String
-    ): HisabTransaction {
+    ): HisabTransaction? {
         val txId = "${TAKA_JOMA_TX_PREFIX}${entry.id}"
         val cleanDate = txDate.trim().ifBlank { BanglaFormatters.todayIso() }
         val now = Timestamp.now()
-        val existingTx = allTransactions.firstOrNull { it.id == txId }
-        val linkedTx = buildApprovedTakaJomaTransaction(
-            entry = entry,
-            txDate = cleanDate,
-            existingCreatedAt = existingTx?.createdAt,
-            now = now
-        )
-        val updatedAll = (listOf(linkedTx) + allTransactions.filterNot { it.id == txId })
-            .sortedWith(
-                compareByDescending<HisabTransaction> { it.date }
-                    .thenByDescending { it.createdAt?.seconds ?: 0L }
+        var savedLinkedTx: HisabTransaction? = null
+        val writeResult = localStore.updateAtomic { currentAll ->
+            val existingTx = currentAll.firstOrNull { it.id == txId }
+            val linkedTx = buildApprovedTakaJomaTransaction(
+                entry = entry,
+                txDate = cleanDate,
+                existingCreatedAt = existingTx?.createdAt,
+                now = now
             )
-        localStore.saveAll(updatedAll)
+            savedLinkedTx = linkedTx
+            listOf(linkedTx) + currentAll.filterNot { it.id == txId }
+        }
+        val updatedAll = writeResult.getOrNull() ?: return null
         allTransactions = updatedAll
         _transactions.value = filterForOwner(updatedAll)
-        return linkedTx
+        return savedLinkedTx
     }
 
     private fun removeLinkedTakaJomaTransaction(submissionId: String) {
         val txId = "${TAKA_JOMA_TX_PREFIX}$submissionId"
-        if (allTransactions.none { it.id == txId }) return
-        val updatedAll = allTransactions.filterNot { it.id == txId }
-        localStore.saveAll(updatedAll)
+        var existed = false
+        val writeResult = localStore.updateAtomic { currentAll ->
+            existed = currentAll.any { it.id == txId }
+            if (!existed) {
+                currentAll
+            } else {
+                currentAll.filterNot { it.id == txId }
+            }
+        }
+        if (!existed) return
+        val updatedAll = writeResult.getOrNull() ?: return
         allTransactions = updatedAll
         _transactions.value = filterForOwner(updatedAll)
     }
@@ -1561,47 +2337,58 @@ class LocalHisabViewModel(
         }
         val store = monthlySalesStore
         if (store == null || records.isEmpty()) {
+            val msg = "No valid sales records to save."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
             onComplete(false)
             return
         }
+        _controls.update { it.copy(isSaving = true, lastSaveError = null) }
         val removedIds = if (replaceMonth) {
             _monthlySales.value.filter { it.yearMonth == yearMonth }.map { it.id }
         } else {
             emptyList()
         }
-        val updated = store.uploadForMonth(
+        store.tryUploadForMonth(
             yearMonth = yearMonth,
             newRecords = records,
             replaceMonth = replaceMonth
-        )
-        _monthlySales.value = updated
-        val monthRecords = updated.filter { it.yearMonth == yearMonth }
-        removedIds.forEach {
-            cloudSyncPrefs?.markPendingDelete(
-                CloudAutoSyncRepository.COL_MONTHLY_SALES,
-                CloudAutoSyncRepository.sanitizeId(it)
-            )
-        }
-        monthRecords.forEach {
-            cloudSyncPrefs?.markPendingUpsert(
-                CloudAutoSyncRepository.COL_MONTHLY_SALES,
-                CloudAutoSyncRepository.sanitizeId(it.id)
-            )
-        }
-        pushCloudMutation {
-            removedIds.forEach { deleteMonthlySales(it) }
-            monthRecords.forEach { upsertMonthlySales(it) }
-        }
-        notifyAdminDataChanged()
-        val monthLabel = BanglaFormatters.formatBanglaMonth(yearMonth)
-        showMessage(
-            if (records.size == 1) {
-                "${records.first().name} ($monthLabel) sales submitted successfully"
-            } else {
-                "$monthLabel sales (${records.size} records) submitted successfully"
+        ).onSuccess { updated ->
+            _monthlySales.value = updated
+            val monthRecords = updated.filter { it.yearMonth == yearMonth }
+            removedIds.forEach {
+                cloudSyncPrefs?.markPendingDelete(
+                    CloudAutoSyncRepository.COL_MONTHLY_SALES,
+                    CloudAutoSyncRepository.sanitizeId(it)
+                )
             }
-        )
-        onComplete(true)
+            monthRecords.forEach {
+                cloudSyncPrefs?.markPendingUpsert(
+                    CloudAutoSyncRepository.COL_MONTHLY_SALES,
+                    CloudAutoSyncRepository.sanitizeId(it.id)
+                )
+            }
+            pushCloudMutation {
+                removedIds.forEach { deleteMonthlySales(it) }
+                monthRecords.forEach { upsertMonthlySales(it) }
+            }
+            notifyAdminDataChanged()
+            _controls.update { it.copy(isSaving = false, lastSaveError = null) }
+            val monthLabel = BanglaFormatters.formatBanglaMonth(yearMonth)
+            showMessage(
+                if (records.size == 1) {
+                    "${records.first().name} ($monthLabel) sales submitted successfully"
+                } else {
+                    "$monthLabel sales (${records.size} records) submitted successfully"
+                }
+            )
+            onComplete(true)
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Could not save monthly sales to device storage."
+            _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+            showMessage(msg)
+            onComplete(false)
+        }
     }
 
     fun saveMonthlySalesRecord(
@@ -1622,6 +2409,7 @@ class LocalHisabViewModel(
             onComplete(false)
             return
         }
+        _controls.update { it.copy(isSaving = true, lastSaveError = null) }
         val existing = editingId?.let { id -> _monthlySales.value.firstOrNull { it.id == id } }
         val record = MonthlySalesRecord(
             id = editingId ?: UUID.randomUUID().toString(),
@@ -1632,27 +2420,38 @@ class LocalHisabViewModel(
             tpPlusVat = tpPlusVat.coerceAtLeast(0.0),
             createdAtMs = existing?.createdAtMs ?: System.currentTimeMillis()
         )
-        _monthlySales.value = store.upsertRecord(record)
-        cloudSyncPrefs?.markPendingUpsert(
-            CloudAutoSyncRepository.COL_MONTHLY_SALES,
-            CloudAutoSyncRepository.sanitizeId(record.id)
-        )
-        pushCloudMutation { upsertMonthlySales(record) }
-        notifyAdminDataChanged()
-        showMessage(
-            if (editingId == null) {
-                "${record.name} sales submitted successfully"
-            } else {
-                "${record.name} sales updated successfully"
+        store.tryUpsertRecord(record)
+            .onSuccess { updated ->
+                _monthlySales.value = updated
+                cloudSyncPrefs?.markPendingUpsert(
+                    CloudAutoSyncRepository.COL_MONTHLY_SALES,
+                    CloudAutoSyncRepository.sanitizeId(record.id)
+                )
+                pushCloudMutation { upsertMonthlySales(record) }
+                notifyAdminDataChanged()
+                _controls.update { it.copy(isSaving = false, lastSaveError = null) }
+                showMessage(
+                    if (editingId == null) {
+                        "${record.name} sales submitted successfully"
+                    } else {
+                        "${record.name} sales updated successfully"
+                    }
+                )
+                onComplete(true)
             }
-        )
-        onComplete(true)
+            .onFailure { err ->
+                val msg = err.localizedMessage ?: "Could not save sales record to device storage."
+                _controls.update { it.copy(isSaving = false, lastSaveError = msg) }
+                showMessage(msg)
+                onComplete(false)
+            }
     }
 
     fun deleteMonthlySalesRecord(recordId: String) {
         if (!isAdminSession) return
         val store = monthlySalesStore ?: return
-        _monthlySales.value = store.deleteRecord(recordId)
+        val updated = store.deleteRecord(recordId)
+        _monthlySales.value = updated
         cloudSyncPrefs?.markPendingDelete(
             CloudAutoSyncRepository.COL_MONTHLY_SALES,
             CloudAutoSyncRepository.sanitizeId(recordId)
@@ -1938,7 +2737,6 @@ class LocalHisabViewModel(
             }
             return
         }
-
         val pendingBatch = queue.filter {
             it.callStatus == AiCallStatus.PENDING || it.callStatus == AiCallStatus.NO_PHONE
         }
@@ -1953,10 +2751,8 @@ class LocalHisabViewModel(
         val slotKey = AiCallCenterPrefsStore.scheduleSlotKey(currentConfig)
         aiCallCenterPrefs?.setLastRunMondayKey(slotKey)
         aiCallCenterPrefs?.setPendingAutoStartMondayKey("")
-
         val voiceOption = _aiCallCenterState.value.selectedVoice
         val alsoDialSim = _aiCallCenterState.value.alsoDialPhoneNumber
-
         aiCallVoiceJob?.cancel()
         aiCallVoiceJob = viewModelScope.launch {
             var completedCalls = 0
@@ -1967,7 +2763,6 @@ class LocalHisabViewModel(
                     errorMessage = null
                 )
             }
-
             try {
                 for ((index, item) in targets.withIndex()) {
                     aiCallCenterPrefs?.upsertCallRecord(
@@ -1982,7 +2777,6 @@ class LocalHisabViewModel(
                         )
                     )
                     refreshAiCallCenterQueue()
-
                     _aiCallCenterState.update {
                         it.copy(
                             activeMemberId = item.memberId,
@@ -1999,9 +2793,7 @@ class LocalHisabViewModel(
                             pendingDialMemberName = if (alsoDialSim && item.hasCallablePhone) item.memberName else null
                         )
                     }
-
                     aiVoiceAssistant.playCallRingbackTone(pulses = 2)
-
                     val result = aiCallCenterEngine.generateDueCallAudio(
                         item = item,
                         voiceOption = voiceOption,
@@ -2014,7 +2806,6 @@ class LocalHisabViewModel(
                             }
                         }
                     )
-
                     val generated = result.getOrElse { err ->
                         val fallbackStatus = if (item.hasCallablePhone) AiCallStatus.PENDING else AiCallStatus.NO_PHONE
                         aiCallCenterPrefs?.upsertCallRecord(
@@ -2041,7 +2832,6 @@ class LocalHisabViewModel(
                         }
                         return@launch
                     }
-
                     _aiCallCenterState.update {
                         it.copy(
                             isGeneratingVoice = false,
@@ -2051,9 +2841,7 @@ class LocalHisabViewModel(
                             progressMessage = "${voiceOption.agentName} (${voiceOption.genderLabel}) speaking to ${item.memberName}..."
                         )
                     }
-
                     aiVoiceAssistant.playPcmAudio(generated.audioBytes, generated.mimeType)
-
                     aiCallCenterPrefs?.upsertCallRecord(
                         AiCallRecord(
                             memberId = item.memberId,
@@ -2067,7 +2855,6 @@ class LocalHisabViewModel(
                     )
                     refreshAiCallCenterQueue()
                     completedCalls++
-
                     if (index < targets.lastIndex) {
                         _aiCallCenterState.update {
                             it.copy(
@@ -2078,7 +2865,6 @@ class LocalHisabViewModel(
                         delay(800)
                     }
                 }
-
                 _aiCallCenterState.update {
                     it.copy(
                         isAutoCallingQueue = false,
@@ -2105,12 +2891,10 @@ class LocalHisabViewModel(
         val item = _aiCallCenterState.value.dueQueue.firstOrNull { it.memberId == memberId } ?: return
         val voiceOption = _aiCallCenterState.value.selectedVoice
         val shouldDialSim = dialPhoneExplicitly || _aiCallCenterState.value.alsoDialPhoneNumber
-
         if (dialPhoneExplicitly && !item.hasCallablePhone) {
             showMessage("${item.memberName} does not have a valid phone number.")
             return
         }
-
         aiCallVoiceJob?.cancel()
         aiCallVoiceJob = viewModelScope.launch {
             aiCallCenterPrefs?.upsertCallRecord(
@@ -2125,7 +2909,6 @@ class LocalHisabViewModel(
                 )
             )
             refreshAiCallCenterQueue()
-
             _aiCallCenterState.update {
                 it.copy(
                     isAutoCallingQueue = true,
@@ -2144,9 +2927,7 @@ class LocalHisabViewModel(
                     errorMessage = null
                 )
             }
-
             aiVoiceAssistant.playCallRingbackTone(pulses = 2)
-
             val result = aiCallCenterEngine.generateDueCallAudio(
                 item = item,
                 voiceOption = voiceOption,
@@ -2159,7 +2940,6 @@ class LocalHisabViewModel(
                     }
                 }
             )
-
             result.onSuccess { generated ->
                 _aiCallCenterState.update {
                     it.copy(
@@ -2371,6 +3151,8 @@ class LocalHisabViewModel(
     }
 
     override fun onCleared() {
+        syncStateCollectJob?.cancel()
+        remoteUpdatesCollectJob?.cancel()
         aiVoiceJob?.cancel()
         aiCallVoiceJob?.cancel()
         super.onCleared()

@@ -5,6 +5,8 @@ import android.accounts.AccountManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.google.android.gms.auth.GoogleAuthException
@@ -20,6 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -28,6 +31,11 @@ data class DriveFileMeta(
     val id: String,
     val name: String,
     val modifiedTime: String = ""
+)
+
+data class SafPermissionStatus(
+    val persisted: Boolean,
+    val canWrite: Boolean
 )
 
 class DriveUnauthorizedException(message: String) : IllegalStateException(message)
@@ -39,13 +47,11 @@ sealed interface DriveTokenResult {
 }
 
 object GoogleDriveBackupClient {
-
     const val BACKUP_FILE_NAME = "rafiqul-hisab-full-backup.json"
     const val GOOGLE_ACCOUNT_TYPE = "com.google"
     private const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
     private const val SCOPE_USER_EMAIL = "https://www.googleapis.com/auth/userinfo.email"
     private const val OAUTH2_SCOPE_STRING = "oauth2:$SCOPE_DRIVE_FILE $SCOPE_USER_EMAIL"
-
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     private val httpClient: OkHttpClient by lazy {
@@ -171,7 +177,6 @@ object GoogleDriveBackupClient {
                 .header("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
-
             httpClient.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -205,7 +210,6 @@ object GoogleDriveBackupClient {
             }
             val existingId = knownFileId?.trim()?.takeIf { it.isNotEmpty() }
                 ?: findRes.getOrNull()?.id
-
             if (existingId != null) {
                 val patchResult = uploadMultipart(
                     accessToken = accessToken,
@@ -220,7 +224,6 @@ object GoogleDriveBackupClient {
                     throw patchErr
                 }
             }
-
             uploadMultipart(
                 accessToken = accessToken,
                 fileId = null,
@@ -244,14 +247,12 @@ object GoogleDriveBackupClient {
                     DriveFileMeta(id = it, name = BACKUP_FILE_NAME)
                 }
                 ?: throw IllegalStateException("No backup file found in Google Drive yet.")
-
             val url = "https://www.googleapis.com/drive/v3/files/${meta.id}?alt=media"
             val request = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
-
             httpClient.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -275,19 +276,16 @@ object GoogleDriveBackupClient {
                 put("name", BACKUP_FILE_NAME)
                 put("mimeType", "application/json")
             }.toString()
-
             val multipartBody = MultipartBody.Builder()
                 .setType("multipart/related".toMediaType())
                 .addPart(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
                 .addPart(jsonPayload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-
             val url = if (fileId.isNullOrBlank()) {
                 "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime"
             } else {
                 "https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=multipart&fields=id,name,modifiedTime"
             }
-
             val builder = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $accessToken")
@@ -296,7 +294,6 @@ object GoogleDriveBackupClient {
             } else {
                 builder.patch(multipartBody)
             }
-
             httpClient.newCall(builder.build()).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -313,17 +310,58 @@ object GoogleDriveBackupClient {
     }
 
     fun persistSafPermission(context: Context, uri: Uri): Boolean {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        return runCatching {
-            context.applicationContext.contentResolver.takePersistableUriPermission(uri, flags)
-            true
-        }.recoverCatching {
-            context.applicationContext.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+        return persistSafPermissionWithDetails(context, uri).persisted
+    }
+
+    fun persistSafPermissionWithDetails(context: Context, uri: Uri): SafPermissionStatus {
+        val resolver = context.applicationContext.contentResolver
+        val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val tookRw = runCatching {
+            resolver.takePersistableUriPermission(uri, rwFlags)
             true
         }.getOrDefault(false)
+        if (!tookRw) {
+            runCatching {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val persistedEntry = runCatching {
+            resolver.persistedUriPermissions.firstOrNull { it.uri == uri }
+        }.getOrNull()
+        val persisted = persistedEntry != null || tookRw
+        val supportsDocWrite = runCatching {
+            resolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                    if (idx >= 0) {
+                        val docFlags = cursor.getInt(idx)
+                        (docFlags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+            } ?: true
+        }.getOrDefault(true)
+        val canWrite = (persistedEntry?.isWritePermission ?: tookRw) && supportsDocWrite
+        return SafPermissionStatus(persisted = persisted, canWrite = canWrite)
+    }
+
+    fun hasSafWritePermission(context: Context, uriString: String): Boolean {
+        if (uriString.isBlank()) return false
+        val uri = runCatching { uriString.toUri() }.getOrNull() ?: return false
+        val persisted = runCatching {
+            context.applicationContext.contentResolver.persistedUriPermissions
+                .firstOrNull { it.uri == uri }
+        }.getOrNull() ?: return false
+        return persisted.isWritePermission
     }
 
     fun releaseSafPermission(context: Context, uriString: String) {
@@ -362,18 +400,171 @@ object GoogleDriveBackupClient {
     ): Result<String> {
         return runCatching {
             val uri = uriString.toUri()
-            val resolver = context.applicationContext.contentResolver
+            val appContext = context.applicationContext
+            val resolver = appContext.contentResolver
             val bytes = jsonPayload.toByteArray(Charsets.UTF_8)
-            val outStream = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
-                ?: resolver.openOutputStream(uri, "w")
-                ?: resolver.openOutputStream(uri)
-                ?: throw IllegalStateException("Write permission for the Google Drive file was denied. Please link the file again.")
-            outStream.use { out ->
-                out.write(bytes)
-                out.flush()
+            var lastError: Throwable? = null
+            var verifiedWrite = false
+            val expectedBackup = BackupExporter.parseFullAppBackupJson(jsonPayload).getOrNull()
+            // Try truncating ParcelFileDescriptor and OutputStream modes first, then fallback "w" modes,
+            // and verify the target actually contains valid non-empty JSON after closing.
+            for (mode in listOf("wt", "rwt")) {
+                val pfd = runCatching { resolver.openFileDescriptor(uri, mode) }
+                    .onFailure { lastError = it }
+                    .getOrNull()
+                if (pfd != null) {
+                    val ok = try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                            runCatching { (out as? FileOutputStream)?.fd?.sync() }
+                        }
+                        verifySafWrittenContent(resolver, uri, jsonPayload, expectedBackup)
+                    } catch (e: Throwable) {
+                        lastError = e
+                        false
+                    }
+                    if (ok) {
+                        verifiedWrite = true
+                        break
+                    }
+                }
             }
-            resolveSafDisplayName(context, uri)
+            if (!verifiedWrite) {
+                for (mode in listOf("wt", "rwt")) {
+                    val stream = runCatching { resolver.openOutputStream(uri, mode) }
+                        .onFailure { lastError = it }
+                        .getOrNull()
+                    if (stream != null) {
+                        val ok = try {
+                            stream.use { out ->
+                                out.write(bytes)
+                                out.flush()
+                                runCatching { (out as? FileOutputStream)?.fd?.sync() }
+                            }
+                            verifySafWrittenContent(resolver, uri, jsonPayload, expectedBackup)
+                        } catch (e: Throwable) {
+                            lastError = e
+                            false
+                        }
+                        if (ok) {
+                            verifiedWrite = true
+                            break
+                        }
+                    }
+                }
+            }
+            if (!verifiedWrite) {
+                val pfd = runCatching { resolver.openFileDescriptor(uri, "w") }
+                    .onFailure { lastError = it }
+                    .getOrNull()
+                if (pfd != null) {
+                    val ok = try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                            runCatching { (out as? FileOutputStream)?.channel?.truncate(0L) }
+                            out.write(bytes)
+                            out.flush()
+                            runCatching { (out as? FileOutputStream)?.fd?.sync() }
+                        }
+                        verifySafWrittenContent(resolver, uri, jsonPayload, expectedBackup)
+                    } catch (e: Throwable) {
+                        lastError = e
+                        false
+                    }
+                    if (ok) {
+                        verifiedWrite = true
+                    }
+                }
+            }
+            if (!verifiedWrite) {
+                for (mode in listOf("w", "")) {
+                    val stream = runCatching {
+                        if (mode.isEmpty()) resolver.openOutputStream(uri) else resolver.openOutputStream(uri, mode)
+                    }.onFailure { lastError = it }.getOrNull()
+                    if (stream != null) {
+                        val ok = try {
+                            stream.use { out ->
+                                runCatching { (out as? FileOutputStream)?.channel?.truncate(0L) }
+                                out.write(bytes)
+                                out.flush()
+                                runCatching { (out as? FileOutputStream)?.fd?.sync() }
+                            }
+                            verifySafWrittenContent(resolver, uri, jsonPayload, expectedBackup)
+                        } catch (e: Throwable) {
+                            lastError = e
+                            false
+                        }
+                        if (ok) {
+                            verifiedWrite = true
+                            break
+                        }
+                    }
+                }
+            }
+            if (!verifiedWrite) {
+                throw (lastError ?: IllegalStateException(
+                    "Could not verify write to Google Drive file. Please relink the file."
+                ))
+            }
+            resolveSafDisplayName(appContext, uri)
         }
+    }
+
+    private fun verifySafWrittenContent(
+        resolver: android.content.ContentResolver,
+        uri: Uri,
+        expectedPayload: String,
+        expectedBackup: FullAppBackupData?
+    ): Boolean {
+        val streamResult = runCatching { resolver.openInputStream(uri) }
+        val inputStream = streamResult.getOrElse { err ->
+            // Write-only URIs that explicitly forbid reads shouldn't falsely fail if size > 0 or unknown
+            if (err is SecurityException || err is UnsupportedOperationException) {
+                return checkReportedSafSizeNonZero(resolver, uri, expectedPayload.isNotEmpty())
+            }
+            throw err
+        } ?: return checkReportedSafSizeNonZero(resolver, uri, expectedPayload.isNotEmpty())
+        val readBack = inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            .removePrefix("\uFEFF")
+        if (readBack.isBlank()) {
+            throw IllegalStateException("Google Drive file remained empty after saving.")
+        }
+        if (expectedBackup != null) {
+            val parsed = BackupExporter.parseFullAppBackupJson(readBack).getOrElse {
+                throw IllegalStateException("Google Drive file saved corrupted JSON. Please retry backup.")
+            }
+            val matches = parsed.transactions.size == expectedBackup.transactions.size &&
+                parsed.members.size == expectedBackup.members.size &&
+                parsed.memberTakaJoma.size == expectedBackup.memberTakaJoma.size &&
+                parsed.monthlySales.size == expectedBackup.monthlySales.size
+            if (!matches) {
+                throw IllegalStateException("Google Drive file did not persist all latest entries.")
+            }
+            return true
+        }
+        return readBack.trim().isNotEmpty()
+    }
+
+    private fun checkReportedSafSizeNonZero(
+        resolver: android.content.ContentResolver,
+        uri: Uri,
+        requireNonZero: Boolean
+    ): Boolean {
+        if (!requireNonZero) return true
+        val reportedSize = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        if (reportedSize != null && reportedSize <= 0L) {
+            throw IllegalStateException("Google Drive file size stayed 0 bytes after saving.")
+        }
+        return true
     }
 
     fun readJsonFromSafUri(
@@ -383,9 +574,10 @@ object GoogleDriveBackupClient {
         return runCatching {
             val uri = uriString.toUri()
             val resolver = context.applicationContext.contentResolver
-            val text = resolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+            val rawText = resolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
                 it.readText()
             } ?: throw IllegalStateException("Could not read the Google Drive file.")
+            val text = rawText.removePrefix("\uFEFF")
             if (text.isBlank()) {
                 throw IllegalStateException("The selected Google Drive file is empty.")
             }

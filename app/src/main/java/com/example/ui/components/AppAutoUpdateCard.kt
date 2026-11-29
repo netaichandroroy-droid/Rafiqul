@@ -70,8 +70,7 @@ fun AppAutoUpdateCard(
     onCheckForUpdate: () -> Unit,
     onCompleteUpdate: () -> Unit,
     onOpenUpdateLink: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    embeddedInOuterCard: Boolean = false
+    modifier: Modifier = Modifier
 ) {
     val canDownloadGitHubUpdate = updateState.status == AppUpdateStatus.UPDATE_AVAILABLE &&
         !updateState.downloadUrl.isNullOrBlank()
@@ -103,7 +102,7 @@ fun AppAutoUpdateCard(
         AppUpdateStatus.ERROR -> "Retry"
     }
 
-    val cardContent: @Composable () -> Unit = {
+    SectionPanelCard(modifier = modifier.fillMaxWidth().testTag("app_auto_update_card")) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -128,13 +127,19 @@ fun AppAutoUpdateCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Mobile App Auto-Update",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = GlassTextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Mobile App Auto-Update",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = GlassTextPrimary
+                    )
+                    Text(
+                        text = "Version ${updateState.currentVersionName} (Build ${updateState.currentVersionCode})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GlassTextSecondary
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(8.dp))
             if (updateState.status == AppUpdateStatus.CHECKING) {
@@ -160,7 +165,7 @@ fun AppAutoUpdateCard(
 
         if (updateState.statusMessage.isNotBlank() || updateState.lastCheckedAtMs > 0L) {
             Spacer(modifier = Modifier.height(10.dp))
-            CleanHomeMetricTile(
+            GlossyInnerMetricTile(
                 accentColor = if (canDownloadGitHubUpdate) IncomeEmerald else NeonCyan,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -230,8 +235,8 @@ fun AppAutoUpdateCard(
         }
 
         HorizontalDivider(
-            thickness = 0.75.dp,
-            color = CardBorderSolid.copy(alpha = 0.35f)
+            thickness = 1.dp,
+            color = CardBorderSolid
         )
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -342,25 +347,6 @@ fun AppAutoUpdateCard(
                     Text("Releases", fontWeight = FontWeight.SemiBold)
                 }
             }
-        }
-    }
-
-    if (embeddedInOuterCard) {
-        Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .testTag("app_auto_update_card")
-        ) {
-            cardContent()
-        }
-    } else {
-        SectionPanelCard(
-            modifier = modifier
-                .fillMaxWidth()
-                .testTag("app_auto_update_card")
-        ) {
-            cardContent()
         }
     }
 }

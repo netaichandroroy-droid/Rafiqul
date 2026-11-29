@@ -26,7 +26,6 @@ import com.example.model.TxType
 import java.io.OutputStream
 
 object ReportPictureRenderer {
-
     private const val IMAGE_WIDTH = 1080
     private const val MARGIN_X = 44f
     private const val BRAND_DEEP = 0xFF0A4A55.toInt()
@@ -122,7 +121,6 @@ object ReportPictureRenderer {
             color = Color.argb(220, 255, 255, 255)
             textSize = 24f
         }
-
         canvas.drawText("Rafiqul Islam • Ledger Report", MARGIN_X, 74f, titlePaint)
         val periodLabel = if (isMonthFiltered) {
             "Month: ${BanglaFormatters.formatBanglaMonth(selectedMonth)}"
@@ -205,6 +203,7 @@ object ReportPictureRenderer {
             topCategories.forEach { (cat, amt) ->
                 val ratio = if (monthExpense > 0.0) (amt / monthExpense).toFloat().coerceIn(0f, 1f) else 0f
                 canvas.drawText(ellipsize(cat, catPaint, 240f), MARGIN_X + 24f, cy, catPaint)
+
                 val barStart = MARGIN_X + 275f
                 val barEnd = IMAGE_WIDTH - MARGIN_X - 220f
                 canvas.drawRoundRect(
@@ -266,7 +265,6 @@ object ReportPictureRenderer {
                     color = if (isAlt) ROW_ALT_BG else CARD_WHITE
                 }
                 canvas.drawRect(MARGIN_X, y, MARGIN_X + tableWidth, y + tableRowHeight, rowBgPaint)
-
                 val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = BORDER_COLOR
                     strokeWidth = 1.2f
@@ -285,7 +283,6 @@ object ReportPictureRenderer {
                     textSize = 21f
                     textAlign = Paint.Align.RIGHT
                 }
-
                 val textY = y + 36f
                 var cx = MARGIN_X
                 canvas.drawText(
@@ -295,7 +292,6 @@ object ReportPictureRenderer {
                     cellPaint
                 )
                 cx += colWidths[0]
-
                 val title = tx.displayTitle
                 canvas.drawText(
                     ellipsize(title, cellPaint, colWidths[1] - 18f),
@@ -304,7 +300,6 @@ object ReportPictureRenderer {
                     cellPaint
                 )
                 cx += colWidths[1]
-
                 canvas.drawText(
                     ellipsize(tx.resolvedAccount.bnShort, cellPaint, colWidths[2] - 18f),
                     cx + 12f,
@@ -312,14 +307,12 @@ object ReportPictureRenderer {
                     cellPaint
                 )
                 cx += colWidths[2]
-
                 canvas.drawText(
                     BanglaFormatters.formatSignedBdt(tx.amount, tx.resolvedType),
                     cx + colWidths[3] - 12f,
                     textY,
                     amtCellPaint
                 )
-
                 y += tableRowHeight
             }
         }
@@ -400,7 +393,6 @@ object ReportPictureRenderer {
             color = Color.argb(220, 255, 255, 255)
             textSize = 24f
         }
-
         canvas.drawText("Rafiqul Islam • Monthly Sales Report", MARGIN_X, 74f, titlePaint)
         canvas.drawText("Month: ${BanglaFormatters.formatBanglaMonth(selectedMonth)}", MARGIN_X, 118f, subtitlePaint)
         canvas.drawText(
@@ -411,7 +403,6 @@ object ReportPictureRenderer {
         )
 
         var y = headerHeight + 28f
-
         val gap = 18f
         val statW = (IMAGE_WIDTH - 2 * MARGIN_X - gap) / 2f
         drawStatBox(
@@ -475,7 +466,6 @@ object ReportPictureRenderer {
                     color = if (idx % 2 == 1) ROW_ALT_BG else CARD_WHITE
                 }
                 canvas.drawRect(MARGIN_X, y, MARGIN_X + tableWidth, y + tableRowHeight, rowBgPaint)
-
                 val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = BORDER_COLOR
                     strokeWidth = 1.2f
@@ -499,7 +489,6 @@ object ReportPictureRenderer {
                     textSize = 21f
                     textAlign = Paint.Align.RIGHT
                 }
-
                 val textY = y + 36f
                 var cx = MARGIN_X
                 canvas.drawText(
@@ -509,7 +498,6 @@ object ReportPictureRenderer {
                     cellPaint
                 )
                 cx += colWidths[0]
-
                 canvas.drawText(
                     ellipsize(rec.code.ifBlank { "-" }, cellPaint, colWidths[1] - 16f),
                     cx + 8f,
@@ -517,7 +505,6 @@ object ReportPictureRenderer {
                     cellPaint
                 )
                 cx += colWidths[1]
-
                 canvas.drawText(
                     ellipsize(rec.name, cellPaint, colWidths[2] - 18f),
                     cx + 8f,
@@ -525,7 +512,6 @@ object ReportPictureRenderer {
                     cellPaint
                 )
                 cx += colWidths[2]
-
                 canvas.drawText(
                     BanglaFormatters.formatBdt(rec.tpSales),
                     cx + colWidths[3] - 10f,
@@ -533,14 +519,12 @@ object ReportPictureRenderer {
                     numPaint
                 )
                 cx += colWidths[3]
-
                 canvas.drawText(
                     BanglaFormatters.formatBdt(rec.tpPlusVat),
                     cx + colWidths[4] - 12f,
                     textY,
                     vatPaint
                 )
-
                 y += tableRowHeight
             }
 
@@ -608,7 +592,8 @@ object ReportPictureRenderer {
             periodText = periodText,
             countLabel = "Total MPO: ${items.size}",
             tableHeading = "MPO Sales, Deposit & Dues List",
-            col2Header = "MPO & Area",
+            col2Header = "MPO Name",
+            salesHeader = "Value Sales",
             rows = rows,
             totals = totals
         )
@@ -671,6 +656,7 @@ object ReportPictureRenderer {
         countLabel: String,
         tableHeading: String,
         col2Header: String,
+        salesHeader: String = "TP+VAT sales",
         rows: List<RenderTableRow>,
         totals: ReportTotals
     ): Bitmap {
@@ -789,7 +775,7 @@ object ReportPictureRenderer {
             tableWidth * 0.19f,
             tableWidth * 0.18f
         )
-        val headers = listOf("SL", col2Header, "TP+VAT sales", "Deposit", "Dues")
+        val headers = listOf("SL", col2Header, salesHeader, "Deposit", "Dues")
         drawTableHeaderRow(canvas, MARGIN_X, y, tableWidth, tableHeaderHeight, colWidths, headers, boldTypeface)
         y += tableHeaderHeight
 
@@ -847,27 +833,21 @@ object ReportPictureRenderer {
                 val subY = y + 51f
                 val numY = y + 39f
                 var cx = MARGIN_X
-
                 canvas.drawText(BanglaFormatters.toBanglaDigits(row.sl), cx + 12f, numY, cellPaint)
                 cx += colWidths[0]
-
                 canvas.drawText(ellipsize(row.name, cellPaint, colWidths[1] - 16f), cx + 8f, titleY, cellPaint)
                 canvas.drawText(ellipsize(row.subLabel, subCellPaint, colWidths[1] - 16f), cx + 8f, subY, subCellPaint)
                 cx += colWidths[1]
-
                 canvas.drawText(BanglaFormatters.formatBdt(row.tpPlusVat), cx + colWidths[2] - 10f, numY, numPaint)
                 cx += colWidths[2]
-
                 canvas.drawText(BanglaFormatters.formatBdt(row.joma), cx + colWidths[3] - 10f, numY, jomaPaint)
                 cx += colWidths[3]
-
                 canvas.drawText(
                     BanglaFormatters.formatBdt(row.dues),
                     cx + colWidths[4] - 12f,
                     numY,
                     if (row.dues > 0.0) duesPaint else jomaPaint
                 )
-
                 y += tableRowHeight
             }
 
@@ -995,7 +975,6 @@ object ReportPictureRenderer {
             textSize = 22f
             textAlign = Paint.Align.RIGHT
         }
-
         var cx = x
         val textY = y + 39f
         headers.forEachIndexed { idx, title ->

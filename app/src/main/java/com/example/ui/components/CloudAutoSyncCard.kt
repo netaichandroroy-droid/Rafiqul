@@ -104,7 +104,9 @@ fun CloudAutoSyncCard(
                         modifier = Modifier.size(22.dp)
                     )
                 }
+
                 Spacer(modifier = Modifier.width(12.dp))
+
                 Text(
                     text = "Google Account & Auto-Sync",
                     style = MaterialTheme.typography.titleMedium,
@@ -113,7 +115,9 @@ fun CloudAutoSyncCard(
                     modifier = Modifier.weight(1f)
                 )
             }
+
             Spacer(modifier = Modifier.width(8.dp))
+
             if (cloudSyncState.isSyncing || isSigningIn) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
@@ -176,15 +180,35 @@ fun CloudAutoSyncCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
                 if (cloudSyncState.isConnected) {
-                    Text(
-                        text = if (cloudSyncState.lastSyncedAtMs > 0L) {
+                    val syncStatusText = when {
+                        cloudSyncState.isSyncing -> "Syncing changes to cloud..."
+                        cloudSyncState.pendingMutationsCount > 0 -> {
+                            "${cloudSyncState.pendingMutationsCount} change(s) saved locally • waiting to sync"
+                        }
+                        cloudSyncState.isFromCache && cloudSyncState.lastSyncedAtMs > 0L -> {
+                            "Offline cache • Last synced: ${formatCloudSyncTime(cloudSyncState.lastSyncedAtMs)}"
+                        }
+                        cloudSyncState.lastSyncedAtMs > 0L -> {
                             "Last synced: ${formatCloudSyncTime(cloudSyncState.lastSyncedAtMs)}"
-                        } else {
-                            "Ready to sync"
-                        },
+                        }
+                        else -> "Ready to sync"
+                    }
+                    Text(
+                        text = syncStatusText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (cloudSyncState.pendingMutationsCount > 0) {
+                            NeonCyan
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                } else if (cloudSyncState.pendingMutationsCount > 0) {
+                    Text(
+                        text = "${cloudSyncState.pendingMutationsCount} change(s) saved on device • sign in to sync",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan
                     )
                 }
             }
@@ -270,6 +294,7 @@ fun CloudAutoSyncCard(
                 thickness = 1.dp,
                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
             )
+
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(

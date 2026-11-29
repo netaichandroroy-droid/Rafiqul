@@ -53,17 +53,20 @@ data class CloudSyncUiState(
     val accountName: String = "",
     val isSyncing: Boolean = false,
     val lastSyncedAtMs: Long = 0L,
+    val pendingMutationsCount: Int = 0,
+    val isFromCache: Boolean = false,
     val errorMessage: String? = null
 )
 
 class CloudAutoSyncRepository(
     context: Context,
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
-        context.applicationContext.getString(R.string.firestore_database_id)
-    )
+    private val db: FirebaseFirestore = resolveFirestore(context)
 ) {
     private val appContext = context.applicationContext
-    private val auth = Firebase.auth
+    private val auth = run {
+        ensureFirebaseInitialized(appContext)
+        Firebase.auth
+    }
     private val syncPrefs = CloudSyncPrefsStore(appContext)
     private val localTxStore = LocalTransactionStore(appContext)
     private val memberStore = MemberStore(appContext)
@@ -73,7 +76,6 @@ class CloudAutoSyncRepository(
     private val memberAppLinkStore = MemberAppLinkStore(appContext)
     private val credentialStore = AppLockCredentialStore(appContext)
     private val driveBackupStore = GoogleDriveBackupStore(appContext)
-
     private val localWriteLock = Any()
     private val knownDocIds = ConcurrentHashMap.newKeySet<String>()
     private val isFlushingPending = AtomicBoolean(false)
@@ -88,7 +90,8 @@ class CloudAutoSyncRepository(
             isConnected = auth.currentUser != null,
             accountEmail = auth.currentUser?.email.orEmpty(),
             accountName = auth.currentUser?.displayName.orEmpty(),
-            lastSyncedAtMs = syncPrefs.getLastSyncedAtMs()
+            lastSyncedAtMs = syncPrefs.getLastSyncedAtMs(),
+            pendingMutationsCount = syncPrefs.getPendingMutationCount()
         )
     )
     val syncState: StateFlow<CloudSyncUiState> = _syncState.asStateFlow()
@@ -111,8 +114,15 @@ class CloudAutoSyncRepository(
             it.copy(
                 isConnected = user != null,
                 accountEmail = user?.email.orEmpty(),
-                accountName = user?.displayName.orEmpty()
+                accountName = user?.displayName.orEmpty(),
+                pendingMutationsCount = syncPrefs.getPendingMutationCount()
             )
+        }
+    }
+
+    fun refreshPendingState() {
+        _syncState.update {
+            it.copy(pendingMutationsCount = syncPrefs.getPendingMutationCount())
         }
     }
 
@@ -146,7 +156,6 @@ class CloudAutoSyncRepository(
             try {
                 seedLocalToCloudIfNeeded(uid)
                 if (auth.currentUser?.uid != uid || !syncPrefs.isAutoSyncEnabled()) return@launch
-
                 launch { observeTransactions(uid) }
                 launch { observeMembers(uid) }
                 launch { observeTakaJoma(uid) }
@@ -202,12 +211,17 @@ class CloudAutoSyncRepository(
         if (!syncPrefs.isSeededForUid(uid)) {
             pushMissingLocalRecords(uid, overwriteExisting = false)
             syncPrefs.markSeededForUid(uid)
-            markSyncedNow()
+            markSyncedIfClean()
         } else if (syncPrefs.hasPendingMutations()) {
             flushPendingMutations(uid)
-            markSyncedNow()
+            markSyncedIfClean()
         } else {
-            _syncState.update { it.copy(isSyncing = false) }
+            _syncState.update {
+                it.copy(
+                    isSyncing = false,
+                    pendingMutationsCount = syncPrefs.getPendingMutationCount()
+                )
+            }
         }
     }
 
@@ -325,6 +339,7 @@ class CloudAutoSyncRepository(
         }
         val cloudTxIds = cloudTxSnap.documents.mapTo(HashSet()) { it.id }
         cloudTxIds.forEach { knownDocIds.add("$COL_TRANSACTIONS/$it") }
+        syncPrefs.addConfirmedServerIds(uid, COL_TRANSACTIONS, cloudTxIds)
         localTxStore.loadAll().forEach { tx ->
             val docId = sanitizeId(tx.id)
             if (overwriteExisting || !cloudTxIds.contains(docId) || pendingTxUpserts.contains(docId)) {
@@ -342,6 +357,7 @@ class CloudAutoSyncRepository(
         }
         val cloudMemberIds = cloudMemberSnap.documents.mapTo(HashSet()) { it.id }
         cloudMemberIds.forEach { knownDocIds.add("$COL_MEMBERS/$it") }
+        syncPrefs.addConfirmedServerIds(uid, COL_MEMBERS, cloudMemberIds)
         localMembers@ run {
             memberStore.loadAll().forEach { member ->
                 val docId = sanitizeId(member.id)
@@ -361,6 +377,7 @@ class CloudAutoSyncRepository(
         }
         val cloudTakaIds = cloudTakaSnap.documents.mapTo(HashSet()) { it.id }
         cloudTakaIds.forEach { knownDocIds.add("$COL_TAKA_JOMA/$it") }
+        syncPrefs.addConfirmedServerIds(uid, COL_TAKA_JOMA, cloudTakaIds)
         takaJomaStore.loadAll().forEach { entry ->
             val docId = sanitizeId(entry.id)
             if (overwriteExisting || !cloudTakaIds.contains(docId) || pendingTakaUpserts.contains(docId)) {
@@ -378,6 +395,7 @@ class CloudAutoSyncRepository(
         }
         val cloudSalesIds = cloudSalesSnap.documents.mapTo(HashSet()) { it.id }
         cloudSalesIds.forEach { knownDocIds.add("$COL_MONTHLY_SALES/$it") }
+        syncPrefs.addConfirmedServerIds(uid, COL_MONTHLY_SALES, cloudSalesIds)
         monthlySalesStore.loadAll().forEach { record ->
             val docId = sanitizeId(record.id)
             if (overwriteExisting || !cloudSalesIds.contains(docId) || pendingSalesUpserts.contains(docId)) {
@@ -427,34 +445,44 @@ class CloudAutoSyncRepository(
                 if (snapshot.metadata.isFromCache && snapshot.isEmpty && !syncPrefs.isSeededForUid(uid)) {
                     return@collect
                 }
-                val pendingDeletes = syncPrefs.getPendingDeletes(COL_TRANSACTIONS)
-                val pendingUpserts = syncPrefs.getPendingUpserts(COL_TRANSACTIONS)
-                val remote = snapshot.documents.mapNotNull { doc ->
-                    knownDocIds.add("$COL_TRANSACTIONS/${doc.id}")
-                    if (doc.id in pendingDeletes) null else doc.toHisabTransactionOrNull()
-                }
+                val isFromCache = snapshot.metadata.isFromCache
+                val confirmedIds = syncPrefs.getConfirmedServerIds(uid, COL_TRANSACTIONS)
+                val remoteIds = LinkedHashSet<String>(snapshot.documents.size)
+                val newlyQueuedIds = LinkedHashSet<String>()
                 synchronized(localWriteLock) {
-                    val merged = if (pendingUpserts.isEmpty()) {
-                        remote
-                    } else {
-                        val byId = remote.associateByTo(LinkedHashMap()) { sanitizeId(it.id) }
-                        localTxStore.loadAll().forEach { localTx ->
-                            val key = sanitizeId(localTx.id)
-                            if (key in pendingUpserts && key !in pendingDeletes) {
-                                byId[key] = localTx
-                            }
+                    localTxStore.updateAtomic { existingLocal ->
+                        val pendingDeletes = syncPrefs.getPendingDeletes(COL_TRANSACTIONS)
+                        val pendingUpserts = syncPrefs.getPendingUpserts(COL_TRANSACTIONS)
+                        remoteIds.clear()
+                        newlyQueuedIds.clear()
+                        val remote = snapshot.documents.mapNotNull { doc ->
+                            knownDocIds.add("$COL_TRANSACTIONS/${doc.id}")
+                            remoteIds.add(doc.id)
+                            if (doc.id in pendingDeletes) null else doc.toHisabTransactionOrNull()
                         }
-                        byId.values.toList()
-                    }.sortedWith(
-                        compareByDescending<HisabTransaction> { it.date }
-                            .thenByDescending { it.createdAt?.seconds ?: 0L }
-                    )
-                    localTxStore.saveAll(merged)
+                        mergeRemoteAndLocal(
+                            remote = remote,
+                            local = existingLocal,
+                            idSelector = { sanitizeId(it.id) },
+                            pendingUpserts = pendingUpserts,
+                            pendingDeletes = pendingDeletes,
+                            confirmedServerIds = confirmedIds,
+                            isFromCache = isFromCache,
+                            onDiscoveredUnsyncedLocalId = { newlyQueuedIds.add(it) }
+                        ).sortedWith(
+                            compareByDescending<HisabTransaction> { it.date }
+                                .thenByDescending { it.createdAt?.seconds ?: 0L }
+                        )
+                    }
                 }
-                if (!snapshot.metadata.isFromCache) {
+                newlyQueuedIds.forEach { syncPrefs.markPendingUpsert(COL_TRANSACTIONS, it) }
+                if (!isFromCache) {
+                    syncPrefs.replaceConfirmedServerIds(uid, COL_TRANSACTIONS, remoteIds)
                     triggerPendingFlushIfNeeded(uid)
+                    markSyncedIfClean()
+                } else {
+                    markCacheSnapshotReceived()
                 }
-                markSyncedNow()
                 _remoteUpdates.tryEmit(Unit)
             }
     }
@@ -470,33 +498,42 @@ class CloudAutoSyncRepository(
                 if (snapshot.metadata.isFromCache && snapshot.isEmpty && !syncPrefs.isSeededForUid(uid)) {
                     return@collect
                 }
-                val pendingDeletes = syncPrefs.getPendingDeletes(COL_MEMBERS)
-                val pendingUpserts = syncPrefs.getPendingUpserts(COL_MEMBERS)
+                val isFromCache = snapshot.metadata.isFromCache
+                val confirmedIds = syncPrefs.getConfirmedServerIds(uid, COL_MEMBERS)
+                val remoteIds = LinkedHashSet<String>(snapshot.documents.size)
+                val newlyQueuedIds = LinkedHashSet<String>()
                 synchronized(localWriteLock) {
-                    val existingLocal = memberStore.loadAll()
-                    val existingPhotos = existingLocal.associate { it.id to it.profilePhotoPath }
-                    val remote = snapshot.documents.mapNotNull { doc ->
-                        knownDocIds.add("$COL_MEMBERS/${doc.id}")
-                        if (doc.id in pendingDeletes) null else doc.toMemberOrNull(existingPhotos[doc.id].orEmpty())
-                    }
-                    val merged = if (pendingUpserts.isEmpty()) {
-                        remote
-                    } else {
-                        val byId = remote.associateByTo(LinkedHashMap()) { sanitizeId(it.id) }
-                        existingLocal.forEach { localMember ->
-                            val key = sanitizeId(localMember.id)
-                            if (key in pendingUpserts && key !in pendingDeletes) {
-                                byId[key] = localMember
-                            }
+                    memberStore.updateAtomic { existingLocal ->
+                        val pendingDeletes = syncPrefs.getPendingDeletes(COL_MEMBERS)
+                        val pendingUpserts = syncPrefs.getPendingUpserts(COL_MEMBERS)
+                        val existingPhotos = existingLocal.associate { it.id to it.profilePhotoPath }
+                        remoteIds.clear()
+                        newlyQueuedIds.clear()
+                        val remote = snapshot.documents.mapNotNull { doc ->
+                            knownDocIds.add("$COL_MEMBERS/${doc.id}")
+                            remoteIds.add(doc.id)
+                            if (doc.id in pendingDeletes) null else doc.toMemberOrNull(existingPhotos[doc.id].orEmpty())
                         }
-                        byId.values.toList()
-                    }.sortedBy { it.createdAtMs }
-                    memberStore.saveAll(merged)
+                        mergeRemoteAndLocal(
+                            remote = remote,
+                            local = existingLocal,
+                            idSelector = { sanitizeId(it.id) },
+                            pendingUpserts = pendingUpserts,
+                            pendingDeletes = pendingDeletes,
+                            confirmedServerIds = confirmedIds,
+                            isFromCache = isFromCache,
+                            onDiscoveredUnsyncedLocalId = { newlyQueuedIds.add(it) }
+                        ).sortedBy { it.createdAtMs }
+                    }
                 }
-                if (!snapshot.metadata.isFromCache) {
+                newlyQueuedIds.forEach { syncPrefs.markPendingUpsert(COL_MEMBERS, it) }
+                if (!isFromCache) {
+                    syncPrefs.replaceConfirmedServerIds(uid, COL_MEMBERS, remoteIds)
                     triggerPendingFlushIfNeeded(uid)
+                    markSyncedIfClean()
+                } else {
+                    markCacheSnapshotReceived()
                 }
-                markSyncedNow()
                 _remoteUpdates.tryEmit(Unit)
             }
     }
@@ -512,33 +549,42 @@ class CloudAutoSyncRepository(
                 if (snapshot.metadata.isFromCache && snapshot.isEmpty && !syncPrefs.isSeededForUid(uid)) {
                     return@collect
                 }
-                val pendingDeletes = syncPrefs.getPendingDeletes(COL_TAKA_JOMA)
-                val pendingUpserts = syncPrefs.getPendingUpserts(COL_TAKA_JOMA)
+                val isFromCache = snapshot.metadata.isFromCache
+                val confirmedIds = syncPrefs.getConfirmedServerIds(uid, COL_TAKA_JOMA)
+                val remoteIds = LinkedHashSet<String>(snapshot.documents.size)
+                val newlyQueuedIds = LinkedHashSet<String>()
                 synchronized(localWriteLock) {
-                    val existingLocal = takaJomaStore.loadAll()
-                    val existingPhotos = existingLocal.associate { it.id to it.photoPath }
-                    val remote = snapshot.documents.mapNotNull { doc ->
-                        knownDocIds.add("$COL_TAKA_JOMA/${doc.id}")
-                        if (doc.id in pendingDeletes) null else doc.toMemberTakaJomaOrNull(existingPhotos[doc.id].orEmpty())
-                    }
-                    val merged = if (pendingUpserts.isEmpty()) {
-                        remote
-                    } else {
-                        val byId = remote.associateByTo(LinkedHashMap()) { sanitizeId(it.id) }
-                        existingLocal.forEach { localEntry ->
-                            val key = sanitizeId(localEntry.id)
-                            if (key in pendingUpserts && key !in pendingDeletes) {
-                                byId[key] = localEntry
-                            }
+                    takaJomaStore.updateAtomic { existingLocal ->
+                        val pendingDeletes = syncPrefs.getPendingDeletes(COL_TAKA_JOMA)
+                        val pendingUpserts = syncPrefs.getPendingUpserts(COL_TAKA_JOMA)
+                        val existingPhotos = existingLocal.associate { it.id to it.photoPath }
+                        remoteIds.clear()
+                        newlyQueuedIds.clear()
+                        val remote = snapshot.documents.mapNotNull { doc ->
+                            knownDocIds.add("$COL_TAKA_JOMA/${doc.id}")
+                            remoteIds.add(doc.id)
+                            if (doc.id in pendingDeletes) null else doc.toMemberTakaJomaOrNull(existingPhotos[doc.id].orEmpty())
                         }
-                        byId.values.toList()
-                    }.sortedByDescending { it.createdAtMs }
-                    takaJomaStore.saveAll(merged)
+                        mergeRemoteAndLocal(
+                            remote = remote,
+                            local = existingLocal,
+                            idSelector = { sanitizeId(it.id) },
+                            pendingUpserts = pendingUpserts,
+                            pendingDeletes = pendingDeletes,
+                            confirmedServerIds = confirmedIds,
+                            isFromCache = isFromCache,
+                            onDiscoveredUnsyncedLocalId = { newlyQueuedIds.add(it) }
+                        ).sortedByDescending { it.createdAtMs }
+                    }
                 }
-                if (!snapshot.metadata.isFromCache) {
+                newlyQueuedIds.forEach { syncPrefs.markPendingUpsert(COL_TAKA_JOMA, it) }
+                if (!isFromCache) {
+                    syncPrefs.replaceConfirmedServerIds(uid, COL_TAKA_JOMA, remoteIds)
                     triggerPendingFlushIfNeeded(uid)
+                    markSyncedIfClean()
+                } else {
+                    markCacheSnapshotReceived()
                 }
-                markSyncedNow()
                 _remoteUpdates.tryEmit(Unit)
             }
     }
@@ -554,32 +600,41 @@ class CloudAutoSyncRepository(
                 if (snapshot.metadata.isFromCache && snapshot.isEmpty && !syncPrefs.isSeededForUid(uid)) {
                     return@collect
                 }
-                val pendingDeletes = syncPrefs.getPendingDeletes(COL_MONTHLY_SALES)
-                val pendingUpserts = syncPrefs.getPendingUpserts(COL_MONTHLY_SALES)
+                val isFromCache = snapshot.metadata.isFromCache
+                val confirmedIds = syncPrefs.getConfirmedServerIds(uid, COL_MONTHLY_SALES)
+                val remoteIds = LinkedHashSet<String>(snapshot.documents.size)
+                val newlyQueuedIds = LinkedHashSet<String>()
                 synchronized(localWriteLock) {
-                    val existingLocal = monthlySalesStore.loadAll()
-                    val remote = snapshot.documents.mapNotNull { doc ->
-                        knownDocIds.add("$COL_MONTHLY_SALES/${doc.id}")
-                        if (doc.id in pendingDeletes) null else doc.toMonthlySalesOrNull()
-                    }
-                    val merged = if (pendingUpserts.isEmpty()) {
-                        remote
-                    } else {
-                        val byId = remote.associateByTo(LinkedHashMap()) { sanitizeId(it.id) }
-                        existingLocal.forEach { localRecord ->
-                            val key = sanitizeId(localRecord.id)
-                            if (key in pendingUpserts && key !in pendingDeletes) {
-                                byId[key] = localRecord
-                            }
+                    monthlySalesStore.updateAtomic { existingLocal ->
+                        val pendingDeletes = syncPrefs.getPendingDeletes(COL_MONTHLY_SALES)
+                        val pendingUpserts = syncPrefs.getPendingUpserts(COL_MONTHLY_SALES)
+                        remoteIds.clear()
+                        newlyQueuedIds.clear()
+                        val remote = snapshot.documents.mapNotNull { doc ->
+                            knownDocIds.add("$COL_MONTHLY_SALES/${doc.id}")
+                            remoteIds.add(doc.id)
+                            if (doc.id in pendingDeletes) null else doc.toMonthlySalesOrNull()
                         }
-                        byId.values.toList()
-                    }.sortedByDescending { it.createdAtMs }
-                    monthlySalesStore.saveAll(merged)
+                        mergeRemoteAndLocal(
+                            remote = remote,
+                            local = existingLocal,
+                            idSelector = { sanitizeId(it.id) },
+                            pendingUpserts = pendingUpserts,
+                            pendingDeletes = pendingDeletes,
+                            confirmedServerIds = confirmedIds,
+                            isFromCache = isFromCache,
+                            onDiscoveredUnsyncedLocalId = { newlyQueuedIds.add(it) }
+                        ).sortedByDescending { it.createdAtMs }
+                    }
                 }
-                if (!snapshot.metadata.isFromCache) {
+                newlyQueuedIds.forEach { syncPrefs.markPendingUpsert(COL_MONTHLY_SALES, it) }
+                if (!isFromCache) {
+                    syncPrefs.replaceConfirmedServerIds(uid, COL_MONTHLY_SALES, remoteIds)
                     triggerPendingFlushIfNeeded(uid)
+                    markSyncedIfClean()
+                } else {
+                    markCacheSnapshotReceived()
                 }
-                markSyncedNow()
                 _remoteUpdates.tryEmit(Unit)
             }
     }
@@ -595,6 +650,7 @@ class CloudAutoSyncRepository(
                 if (snapshot.metadata.isFromCache && snapshot.isEmpty) {
                     return@collect
                 }
+                val isFromCache = snapshot.metadata.isFromCache
                 val pendingConfigUpserts = syncPrefs.getPendingUpserts(COL_APP_CONFIG)
                 var changed = false
                 synchronized(localWriteLock) {
@@ -615,7 +671,6 @@ class CloudAutoSyncRepository(
                                 )
                                 changed = true
                             }
-
                             DOC_MEMBER_APP_LINK -> {
                                 val url = (data["downloadUrl"] as? String)?.trim().orEmpty()
                                 if (url.isEmpty() || MemberAppLinkStore.isValidHttpUrl(url)) {
@@ -623,7 +678,6 @@ class CloudAutoSyncRepository(
                                     changed = true
                                 }
                             }
-
                             DOC_ADMIN_AUTH -> {
                                 val loginId = (data["loginId"] as? String)?.trim().orEmpty()
                                 val passwordHash = (data["passwordHash"] as? String)?.trim().orEmpty()
@@ -637,7 +691,6 @@ class CloudAutoSyncRepository(
                                     changed = true
                                 }
                             }
-
                             DOC_DRIVE_BACKUP -> {
                                 val driveConnected = data["driveConnected"] as? Boolean ?: false
                                 val driveEmail = (data["driveEmail"] as? String)?.trim().orEmpty()
@@ -658,11 +711,15 @@ class CloudAutoSyncRepository(
                         }
                     }
                 }
-                if (!snapshot.metadata.isFromCache) {
+                if (!isFromCache) {
                     triggerPendingFlushIfNeeded(uid)
+                    if (changed) {
+                        markSyncedIfClean()
+                    }
+                } else {
+                    markCacheSnapshotReceived()
                 }
                 if (changed) {
-                    markSyncedNow()
                     _remoteUpdates.tryEmit(Unit)
                 }
             }
@@ -687,13 +744,42 @@ class CloudAutoSyncRepository(
         }
     }
 
+    private fun markCacheSnapshotReceived() {
+        val pendingCount = syncPrefs.getPendingMutationCount()
+        _syncState.update {
+            it.copy(
+                isSyncing = false,
+                isFromCache = true,
+                pendingMutationsCount = pendingCount
+            )
+        }
+    }
+
+    private fun markSyncedIfClean() {
+        val pendingCount = syncPrefs.getPendingMutationCount()
+        if (pendingCount > 0) {
+            _syncState.update {
+                it.copy(
+                    isSyncing = false,
+                    isFromCache = false,
+                    pendingMutationsCount = pendingCount
+                )
+            }
+        } else {
+            markSyncedNow()
+        }
+    }
+
     private fun markSyncedNow() {
         val now = System.currentTimeMillis()
+        val pendingCount = syncPrefs.getPendingMutationCount()
         syncPrefs.setLastSyncedAtMs(now)
         _syncState.update {
             it.copy(
                 isSyncing = false,
                 lastSyncedAtMs = now,
+                pendingMutationsCount = pendingCount,
+                isFromCache = false,
                 errorMessage = null
             )
         }
@@ -719,7 +805,6 @@ class CloudAutoSyncRepository(
         val cleanScope = sanitizeId(tx.userId.ifBlank { LocalTransactionStore.LOCAL_USER_ID })
         val wireType = TxType.fromRaw(tx.type).wireValue
         val wireAccount = AccountType.fromRaw(tx.account).wireValue
-
         val updateMap = mapOf(
             "ownerScope" to cleanScope,
             "type" to wireType,
@@ -754,7 +839,6 @@ class CloudAutoSyncRepository(
             it.isEmpty() || PBKDF2_REGEX.matches(it)
         }.orEmpty()
         val boundedSales = member.salesAmount.takeIf { !it.isNaN() }?.coerceIn(0.0, MAX_AMOUNT) ?: 0.0
-
         val updateMap = mapOf(
             "name" to cleanName,
             "designation" to member.designation.trim().take(100),
@@ -794,7 +878,6 @@ class CloudAutoSyncRepository(
         }
         val cleanRole = if (entry.submittedByRole.equals("ADMIN", ignoreCase = true)) "ADMIN" else "MEMBER"
         val cleanDate = entry.date.trim().ifBlank { BanglaFormatters.todayIso() }.take(40)
-
         val updateMap = mapOf(
             "memberId" to cleanMemberId,
             "name" to cleanName,
@@ -836,7 +919,6 @@ class CloudAutoSyncRepository(
         }
         val cleanTp = record.tpSales.takeIf { !it.isNaN() }?.coerceIn(0.0, MAX_AMOUNT) ?: 0.0
         val cleanVat = record.tpPlusVat.takeIf { !it.isNaN() }?.coerceIn(0.0, MAX_AMOUNT) ?: 0.0
-
         val updateMap = mapOf(
             "yearMonth" to cleanMonth,
             "code" to cleanCode,
@@ -860,7 +942,12 @@ class CloudAutoSyncRepository(
     suspend fun syncOnlinePaymentConfig(config: OnlinePaymentConfig): Result<Unit> = withContext(Dispatchers.IO) {
         val uid = auth.currentUser?.uid
             ?: return@withContext Result.failure(IllegalStateException("Google Sign-In is not active."))
-        val accountsJson = serializeAccountsJson(config.accounts).take(10000)
+        val accountsJson = serializeAccountsJson(config.accounts)
+        if (accountsJson.length > 10000) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Online payment configuration exceeds cloud size limit.")
+            )
+        }
         val updateMap = mapOf(
             "onlinePaymentEnabled" to config.isOnlinePaymentEnabled,
             "accountsJson" to accountsJson,
@@ -948,6 +1035,7 @@ class CloudAutoSyncRepository(
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/$collectionName/$docId"
         var isUpdate = false
         syncPrefs.markPendingUpsert(collectionName, docId)
+        refreshPendingState()
         return try {
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid).collection(collectionName).document(docId)
@@ -964,6 +1052,7 @@ class CloudAutoSyncRepository(
                 if (existsRemoteOrCached) knownDocIds.add(key)
                 existsRemoteOrCached
             }
+
             if (alreadyExists) {
                 isUpdate = true
                 try {
@@ -980,8 +1069,9 @@ class CloudAutoSyncRepository(
                 docRef.set(createData).awaitGmsTask()
             }
             knownDocIds.add(key)
+            syncPrefs.addConfirmedServerIds(uid, collectionName, listOf(docId))
             syncPrefs.clearPendingUpsert(collectionName, docId)
-            markSyncedNow()
+            markSyncedIfClean()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -992,7 +1082,10 @@ class CloudAutoSyncRepository(
                 docPath
             )
             _syncState.update {
-                it.copy(errorMessage = e.localizedMessage ?: "Cloud sync failed")
+                it.copy(
+                    pendingMutationsCount = syncPrefs.getPendingMutationCount(),
+                    errorMessage = e.localizedMessage ?: "Cloud sync failed"
+                )
             }
             Result.failure(e)
         }
@@ -1001,21 +1094,26 @@ class CloudAutoSyncRepository(
     private suspend fun deleteDoc(collectionName: String, docId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/$collectionName/$docId"
         syncPrefs.markPendingDelete(collectionName, docId)
+        refreshPendingState()
         return try {
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid).collection(collectionName).document(docId)
             docPath = docRef.path
             docRef.delete().awaitGmsTask()
             knownDocIds.remove("$collectionName/$docId")
+            syncPrefs.removeConfirmedServerId(uid, collectionName, docId)
             syncPrefs.clearPendingDelete(collectionName, docId)
-            markSyncedNow()
+            markSyncedIfClean()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
             _syncState.update {
-                it.copy(errorMessage = e.localizedMessage ?: "Failed to delete from cloud")
+                it.copy(
+                    pendingMutationsCount = syncPrefs.getPendingMutationCount(),
+                    errorMessage = e.localizedMessage ?: "Failed to delete from cloud"
+                )
             }
             Result.failure(e)
         }
@@ -1174,9 +1272,60 @@ class CloudAutoSyncRepository(
         private val LOGIN_ID_REGEX = Regex("^[a-zA-Z0-9_.-]{3,30}$")
         private val PBKDF2_REGEX = Regex("^pbkdf2_sha256\\$[0-9]+\\$[A-Za-z0-9+/=]+\\$[A-Za-z0-9+/=]+$")
 
+        private fun ensureFirebaseInitialized(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext
+                if (com.google.firebase.FirebaseApp.getApps(appCtx).isEmpty()) {
+                    com.google.firebase.FirebaseApp.initializeApp(appCtx)
+                }
+            }
+        }
+
+        private fun resolveFirestore(context: Context): FirebaseFirestore {
+            val appCtx = context.applicationContext
+            ensureFirebaseInitialized(appCtx)
+            return FirebaseFirestore.getInstance(
+                appCtx.getString(R.string.firestore_database_id)
+            )
+        }
+
         fun sanitizeId(rawId: String): String {
             val cleaned = rawId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
             return cleaned.ifBlank { UUID.randomUUID().toString() }
+        }
+
+        internal fun <T> mergeRemoteAndLocal(
+            remote: List<T>,
+            local: List<T>,
+            idSelector: (T) -> String,
+            pendingUpserts: Set<String>,
+            pendingDeletes: Set<String>,
+            confirmedServerIds: Set<String>,
+            isFromCache: Boolean,
+            onDiscoveredUnsyncedLocalId: (String) -> Unit = {}
+        ): List<T> {
+            val byId = LinkedHashMap<String, T>(remote.size + local.size)
+            remote.forEach { item ->
+                val key = idSelector(item)
+                if (key !in pendingDeletes) {
+                    byId[key] = item
+                }
+            }
+            local.forEach { localItem ->
+                val key = idSelector(localItem)
+                if (key in pendingDeletes) return@forEach
+                when {
+                    key in pendingUpserts -> {
+                        byId[key] = localItem
+                    }
+                    key !in byId && (isFromCache || key !in confirmedServerIds) -> {
+                        // Preserve any local-only Admin/Member entry not yet present on the server
+                        byId[key] = localItem
+                        onDiscoveredUnsyncedLocalId(key)
+                    }
+                }
+            }
+            return byId.values.toList()
         }
     }
 }

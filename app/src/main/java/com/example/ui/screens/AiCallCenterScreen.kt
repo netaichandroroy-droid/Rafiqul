@@ -76,15 +76,13 @@ import com.example.data.AiCallStatus
 import com.example.data.CallScheduleDay
 import com.example.model.BanglaFormatters
 import com.example.ui.AiCallCenterUiState
-import com.example.ui.components.CleanHomeMetricTile
 import com.example.ui.components.GlossyInnerMetricTile
 import com.example.ui.components.GlossyNeonIconOrb
-import com.example.ui.components.UnifiedPageCardSurface
-import com.example.ui.components.UnifiedPageSectionDivider
+import com.example.ui.components.SectionPanelCard
+import com.example.ui.components.glossyMetallicSurface
 import com.example.ui.components.hisab3DButtonSurface
 import com.example.ui.components.hisabFilterChipBorder
 import com.example.ui.components.hisabFilterChipColors
-import com.example.ui.theme.CardBorderSolid
 import com.example.ui.theme.CardInnerTileSolid
 import com.example.ui.theme.CardSurfaceSolid
 import com.example.ui.theme.ExpenseCrimson
@@ -204,31 +202,31 @@ fun AiCallCenterScreen(
         AiCallCenterPrefsStore.formatTimeSlot(state.scheduledHour, state.scheduledMinute)
     }
 
-    UnifiedPageCardSurface(
-        modifier = modifier.testTag("ai_call_center_screen")
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("ai_call_center_screen"),
+        contentPadding = PaddingValues(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (state.isCallActive) {
-                item {
-                    LiveFreeAiCallCard(
-                        state = state,
-                        onStop = onStopVoice
-                    )
-                    UnifiedPageSectionDivider(modifier = Modifier.padding(vertical = 14.dp))
-                }
-            }
-
+        if (state.isCallActive) {
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .testTag("ai_call_center_schedule_card")
-                ) {
+                LiveFreeAiCallCard(
+                    state = state,
+                    onStop = onStopVoice
+                )
+            }
+        }
+
+        item {
+            SectionPanelCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_call_center_schedule_card"),
+                accentColor = NeonCyan,
+                secondaryGlow = NeonEmerald
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -246,13 +244,21 @@ fun AiCallCenterScreen(
                             iconSize = 21.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Free AI Call Center",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = GlassTextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Free AI Call Center",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = GlassTextPrimary
+                            )
+                            Text(
+                                text = "${state.selectedVoice.agentName} (${state.selectedVoice.genderLabel}) • $activeDaysSummary",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GlassTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Surface(
@@ -765,15 +771,15 @@ fun AiCallCenterScreen(
                     }
                 }
             }
-            UnifiedPageSectionDivider(modifier = Modifier.padding(vertical = 14.dp))
         }
 
         item {
-            Column(
+            SectionPanelCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .testTag("ai_call_center_queue_card")
+                    .testTag("ai_call_center_queue_card"),
+                accentColor = NeonBlue,
+                secondaryGlow = NeonCyan
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -856,12 +862,12 @@ fun AiCallCenterScreen(
         }
 
         items(state.dueQueue, key = { it.memberId }) { item ->
-            UnifiedPageSectionDivider(modifier = Modifier.padding(vertical = 12.dp))
-            Column(
+            SectionPanelCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .testTag("ai_call_queue_item_${item.memberId}")
+                    .testTag("ai_call_queue_item_${item.memberId}"),
+                accentColor = NeonCyan,
+                secondaryGlow = NeonBlue
             ) {
                 DueMemberCallCardContent(
                     item = item,
@@ -884,7 +890,6 @@ fun AiCallCenterScreen(
             }
         }
     }
-}
 
     if (showTimePickerDialog) {
         val pickerState = rememberTimePickerState(
@@ -940,12 +945,15 @@ private fun LiveFreeAiCallCard(
     state: AiCallCenterUiState,
     onStop: () -> Unit
 ) {
-    CleanHomeMetricTile(
-        accentColor = NeonEmerald,
-        shape = RoundedCornerShape(14.dp),
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
+            .glossyMetallicSurface(
+                shape = RoundedCornerShape(18.dp),
+                accentColor = NeonEmerald,
+                secondaryGlow = NeonCyan,
+                isHero = true
+            )
             .testTag("ai_call_live_banner_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {

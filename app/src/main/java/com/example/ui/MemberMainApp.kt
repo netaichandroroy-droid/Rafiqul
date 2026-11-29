@@ -66,6 +66,7 @@ import com.example.auth.AppLockCredentialStore
 import com.example.data.AppUpdateUiState
 import com.example.data.CloudAutoSyncRepository
 import com.example.data.CloudSyncPrefsStore
+import com.example.data.GoogleDriveBackupStore
 import com.example.data.LocalTransactionStore
 import com.example.data.MemberStore
 import com.example.data.MemberTakaJomaStore
@@ -114,14 +115,14 @@ fun MemberMainApp(
     val context = LocalContext.current
     val localStore = remember(context) { LocalTransactionStore(context) }
     val memberStore = remember(context) { MemberStore(context) }
-    val onlinePaymentStore = remember(context, initialMember.id) {
-        OnlinePaymentStore(context, ownerScope = "member_${initialMember.id}")
-    }
+    val onlinePaymentStore = remember(context) { OnlinePaymentStore(context) }
     val takaJomaStore = remember(context) { MemberTakaJomaStore(context) }
     val monthlySalesStore = remember(context) { MonthlySalesStore(context) }
     val cloudSyncPrefs = remember(context) { CloudSyncPrefsStore(context) }
+    val driveBackupStore = remember(context) { GoogleDriveBackupStore(context) }
+
     val viewModel: LocalHisabViewModel = viewModel(
-        key = "member_hisab_${syncOwnerUid}_${initialMember.id}",
+        key = "member_hisab_${initialMember.id}",
         factory = viewModelFactory {
             initializer {
                 LocalHisabViewModel(
@@ -132,12 +133,17 @@ fun MemberMainApp(
                     monthlySalesStore = monthlySalesStore,
                     ownerUserId = "member_${initialMember.id}",
                     reservedAdminLoginId = credentialStore.getLoginId(),
+                    driveBackupStore = driveBackupStore,
                     cloudSyncRepository = cloudSyncRepository,
                     cloudSyncPrefs = cloudSyncPrefs
                 )
             }
         }
     )
+
+    LaunchedEffect(cloudSyncRepository) {
+        viewModel.attachCloudSyncRepository(cloudSyncRepository)
+    }
 
     val transactions by viewModel.transactions.collectAsStateWithLifecycle()
     val onlinePaymentConfig by viewModel.onlinePaymentConfig.collectAsStateWithLifecycle()
@@ -225,8 +231,7 @@ fun MemberMainApp(
                                 testTag = "member_nav_${tab.name.lowercase()}",
                                 onClick = { selectedTab = tab }
                             )
-                        },
-                        dockedEdgeToEdge = true
+                        }
                     )
                 }
             },
@@ -270,22 +275,21 @@ fun MemberMainApp(
                             onShiftSalesMonth = viewModel::shiftSalesMonth,
                             onOpenTakaJomaForm = { selectedTab = MemberTab.TAKA_JOMA }
                         )
-
                         MemberTab.TRANSACTIONS -> MemberLendenScreen(
                             submissions = takaJomaList,
                             transactions = transactions,
                             onOpenTakaJomaForm = { selectedTab = MemberTab.TAKA_JOMA },
                             onAddPersonalTx = openNewModal
                         )
-
                         MemberTab.TAKA_JOMA -> MemberTakaJomaScreen(
                             submissions = takaJomaList,
                             currentMember = activeMember,
                             isAdminMode = false,
                             onSubmit = viewModel::submitMemberTakaJoma,
-                            onDeleteSubmission = { /* Members cannot delete */ }
+                            onDeleteSubmission = { /* Members cannot delete */ },
+                            externalSaveError = controls.lastSaveError,
+                            isSaving = controls.isSaving
                         )
-
                         MemberTab.PAYMENT -> OnlinePaymentScreen(
                             config = onlinePaymentConfig,
                             onToggleMasterEnabled = {},
@@ -293,9 +297,10 @@ fun MemberMainApp(
                             onUpdateAccount = { _, _, _, _ -> },
                             onRecordPaymentTransaction = viewModel::recordOnlinePaymentTransaction,
                             onShowMessage = viewModel::showMessage,
-                            isAdminEditable = false
+                            isAdminEditable = false,
+                            isSaving = controls.isSaving,
+                            externalSaveError = controls.lastSaveError
                         )
-
                         MemberTab.PROFILE -> MemberProfileScreen(
                             member = activeMember,
                             transactionCount = transactions.size,
@@ -327,7 +332,8 @@ fun MemberMainApp(
             editingTransaction = null,
             initialType = modalInitialType,
             isSaving = controls.isSaving,
-            onDismiss = { showModal = false },
+            externalSaveError = controls.lastSaveError,
+            onDismiss = { if (!controls.isSaving) showModal = false },
             onSave = { _, type, amount, category, note, date, account ->
                 viewModel.saveTransaction(null, type, amount, category, note, date, account) { ok ->
                     if (ok) showModal = false
@@ -365,7 +371,7 @@ private fun MemberTopAppBar(
     member: Member,
     onProfileClick: () -> Unit
 ) {
-    GlassTopBarContainer(dockedEdgeToEdge = true) {
+    GlassTopBarContainer {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

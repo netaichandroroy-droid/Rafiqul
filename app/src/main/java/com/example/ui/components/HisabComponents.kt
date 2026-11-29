@@ -13,7 +13,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -60,8 +59,6 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.produceState
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,7 +92,6 @@ import com.example.model.DepositsSalesNetSummary
 import com.example.model.HisabTransaction
 import com.example.model.TxType
 import com.example.ui.theme.BrandPrimary
-import com.example.ui.theme.CardBorderSolid
 import com.example.ui.theme.CardInnerTileSolid
 import com.example.ui.theme.CardSurfaceSolid
 import com.example.ui.theme.ExpenseCrimson
@@ -538,59 +534,6 @@ fun GlossyInnerMetricTile(
 }
 
 @Composable
-fun CleanHomeMetricTile(
-    modifier: Modifier = Modifier,
-    accentColor: Color = NeonCyan,
-    shape: Shape = RoundedCornerShape(12.dp),
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Surface(
-        modifier = modifier,
-        shape = shape,
-        color = Color.White.copy(alpha = 0.05f),
-        border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.25f))
-    ) {
-        Column(content = content)
-    }
-}
-
-@Composable
-fun UnifiedPageCardSurface(
-    modifier: Modifier = Modifier,
-    accentColor: Color = NeonCyan,
-    secondaryGlow: Color = NeonBlue,
-    content: @Composable BoxScope.() -> Unit
-) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .glossyMetallicSurface(
-                shape = RoundedCornerShape(0.dp),
-                accentColor = accentColor,
-                secondaryGlow = secondaryGlow,
-                borderWidth = 1.dp,
-                streakIntensity = 0.25f,
-                isHero = true
-            )
-    ) {
-        CompositionLocalProvider(LocalContentColor provides GlassTextPrimary) {
-            content()
-        }
-    }
-}
-
-@Composable
-fun UnifiedPageSectionDivider(
-    modifier: Modifier = Modifier
-) {
-    HorizontalDivider(
-        thickness = 0.75.dp,
-        color = CardBorderSolid.copy(alpha = 0.35f),
-        modifier = modifier.padding(horizontal = 14.dp)
-    )
-}
-
-@Composable
 fun GlassCardSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(20.dp),
@@ -684,14 +627,10 @@ fun DepositsSalesNetBalanceCard(
     }
     Box(modifier = outerModifier) {
         CompositionLocalProvider(LocalContentColor provides GlassTextPrimary) {
-            val hPad = if (embeddedInOuterCard) 14.dp else 12.dp
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(
-                        horizontal = hPad,
-                        vertical = if (embeddedInOuterCard) 2.dp else 9.dp
-                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -711,11 +650,8 @@ fun DepositsSalesNetBalanceCard(
                     val connectAction = onConnectFirestore?.takeIf { !cloudSyncState.isConnected }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (embeddedInOuterCard) Color.White.copy(alpha = 0.06f) else CardInnerTileSolid.copy(alpha = 0.92f),
-                        border = BorderStroke(
-                            if (embeddedInOuterCard) 0.8.dp else 1.dp,
-                            syncColor.copy(alpha = if (embeddedInOuterCard) 0.45f else 0.65f)
-                        ),
+                        color = CardInnerTileSolid.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, syncColor.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .let { base ->
@@ -745,7 +681,7 @@ fun DepositsSalesNetBalanceCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -763,34 +699,36 @@ fun DepositsSalesNetBalanceCard(
                             .weight(1f)
                             .testTag("firestore_net_balance_amount")
                     )
-                    if (!embeddedInOuterCard) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = positionBg,
-                            border = BorderStroke(0.8.dp, netColor.copy(alpha = 0.55f))
-                        ) {
-                            Text(
-                                text = positionLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (netBalance == 0.0) GlassTextPrimary else netColor,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = positionBg,
+                        border = BorderStroke(0.8.dp, netColor.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = positionLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (netBalance == 0.0) GlassTextPrimary else netColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(7.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    val depositTileContent: @Composable ColumnScope.() -> Unit = {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    GlossyInnerMetricTile(
+                        modifier = Modifier.weight(1f),
+                        accentColor = NeonEmerald,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                             Text(
-                                text = "Total Deposits",
+                                text = "Total Deposits (${summary.approvedDepositCount})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = GlassTextSecondary,
                                 maxLines = 1,
@@ -808,8 +746,12 @@ fun DepositsSalesNetBalanceCard(
                             )
                         }
                     }
-                    val salesTileContent: @Composable ColumnScope.() -> Unit = {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    GlossyInnerMetricTile(
+                        modifier = Modifier.weight(1f),
+                        accentColor = NeonCyan,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                             Text(
                                 text = "Total Sales (TP+VAT)",
                                 style = MaterialTheme.typography.labelSmall,
@@ -828,33 +770,6 @@ fun DepositsSalesNetBalanceCard(
                                 modifier = Modifier.testTag("firestore_total_sales_value")
                             )
                         }
-                    }
-                    if (embeddedInOuterCard) {
-                        CleanHomeMetricTile(
-                            modifier = Modifier.weight(1f),
-                            accentColor = NeonEmerald,
-                            shape = RoundedCornerShape(12.dp),
-                            content = depositTileContent
-                        )
-                        CleanHomeMetricTile(
-                            modifier = Modifier.weight(1f),
-                            accentColor = NeonCyan,
-                            shape = RoundedCornerShape(12.dp),
-                            content = salesTileContent
-                        )
-                    } else {
-                        GlossyInnerMetricTile(
-                            modifier = Modifier.weight(1f),
-                            accentColor = NeonEmerald,
-                            shape = RoundedCornerShape(12.dp),
-                            content = depositTileContent
-                        )
-                        GlossyInnerMetricTile(
-                            modifier = Modifier.weight(1f),
-                            accentColor = NeonCyan,
-                            shape = RoundedCornerShape(12.dp),
-                            content = salesTileContent
-                        )
                     }
                 }
             }
@@ -893,10 +808,7 @@ fun HeroBalanceCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(
-                        horizontal = if (embeddedInOuterCard) 14.dp else 12.dp,
-                        vertical = if (embeddedInOuterCard) 2.dp else 11.dp
-                    )
+                    .padding(horizontal = 12.dp, vertical = 11.dp)
             ) {
                 Text(
                     text = stringResource(R.string.total_balance),
@@ -920,7 +832,6 @@ fun HeroBalanceCard(
                         value = BanglaFormatters.formatBdt(totalIncome),
                         accentColor = NeonEmerald,
                         valueColor = IncomeEmerald,
-                        cleanStyle = embeddedInOuterCard,
                         modifier = Modifier.weight(1f)
                     )
                     HeroStatBox(
@@ -928,7 +839,6 @@ fun HeroBalanceCard(
                         value = BanglaFormatters.formatBdt(totalExpense),
                         accentColor = NeonPurple,
                         valueColor = GlassTextPrimary,
-                        cleanStyle = embeddedInOuterCard,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -943,10 +853,13 @@ private fun HeroStatBox(
     value: String,
     accentColor: Color = NeonCyan,
     valueColor: Color = GlassTextPrimary,
-    cleanStyle: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val tileContent: @Composable ColumnScope.() -> Unit = {
+    GlossyInnerMetricTile(
+        modifier = modifier,
+        accentColor = accentColor,
+        shape = RoundedCornerShape(12.dp)
+    ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(
                 text = label,
@@ -963,21 +876,6 @@ private fun HeroStatBox(
                 overflow = TextOverflow.Ellipsis
             )
         }
-    }
-    if (cleanStyle) {
-        CleanHomeMetricTile(
-            modifier = modifier,
-            accentColor = accentColor,
-            shape = RoundedCornerShape(12.dp),
-            content = tileContent
-        )
-    } else {
-        GlossyInnerMetricTile(
-            modifier = modifier,
-            accentColor = accentColor,
-            shape = RoundedCornerShape(12.dp),
-            content = tileContent
-        )
     }
 }
 
@@ -1375,19 +1273,15 @@ data class StylishNavTab(
 @Composable
 fun StylishBottomNavBar(
     items: List<StylishNavTab>,
-    dockedEdgeToEdge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val barShape = if (dockedEdgeToEdge) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp)
-    val outerBoxModifier = if (dockedEdgeToEdge) {
-        modifier.fillMaxWidth()
-    } else {
-        modifier
+    val barShape = RoundedCornerShape(22.dp)
+    Box(
+        modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 10.dp, vertical = 4.dp)
-    }
-    Box(modifier = outerBoxModifier) {
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1395,14 +1289,13 @@ fun StylishBottomNavBar(
                     shape = barShape,
                     accentColor = NeonCyan,
                     secondaryGlow = NeonBlue,
-                    borderWidth = if (dockedEdgeToEdge) 1.dp else 1.4.dp,
+                    borderWidth = 1.4.dp,
                     streakIntensity = 1.15f
                 )
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .let { if (dockedEdgeToEdge) it.navigationBarsPadding() else it }
                     .padding(horizontal = 6.dp, vertical = 5.dp)
                     .height(54.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1484,19 +1377,15 @@ fun StylishBottomNavBar(
 @Composable
 fun GlassTopBarContainer(
     modifier: Modifier = Modifier,
-    dockedEdgeToEdge: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val barShape = if (dockedEdgeToEdge) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp)
-    val outerBoxModifier = if (dockedEdgeToEdge) {
-        modifier.fillMaxWidth()
-    } else {
-        modifier
+    val barShape = RoundedCornerShape(22.dp)
+    Box(
+        modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = 10.dp, vertical = 4.dp)
-    }
-    Box(modifier = outerBoxModifier) {
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1504,20 +1393,12 @@ fun GlassTopBarContainer(
                     shape = barShape,
                     accentColor = NeonCyan,
                     secondaryGlow = NeonBlue,
-                    borderWidth = if (dockedEdgeToEdge) 1.dp else 1.4.dp,
+                    borderWidth = 1.4.dp,
                     streakIntensity = 1.25f
                 )
         ) {
             CompositionLocalProvider(LocalContentColor provides GlassTextPrimary) {
-                Box(
-                    modifier = if (dockedEdgeToEdge) {
-                        Modifier.fillMaxWidth().statusBarsPadding()
-                    } else {
-                        Modifier.fillMaxWidth()
-                    }
-                ) {
-                    content()
-                }
+                content()
             }
         }
     }
@@ -1661,17 +1542,4 @@ fun AppDataSuccessBanner(
             }
         }
     }
-}
-
-@Composable
-fun rememberLiveTodayIso(): String {
-    return produceState(initialValue = BanglaFormatters.todayIso()) {
-        while (true) {
-            delay(30_000L)
-            val latest = BanglaFormatters.todayIso()
-            if (value != latest) {
-                value = latest
-            }
-        }
-    }.value
 }

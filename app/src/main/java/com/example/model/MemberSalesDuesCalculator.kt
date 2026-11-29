@@ -32,9 +32,22 @@ data class DepositsSalesNetSummary(
     val totalDeposits: Double = 0.0,
     val pendingDeposits: Double = 0.0,
     val totalSales: Double = 0.0,
+    val totalDues: Double = 0.0,
     val netBalance: Double = 0.0,
     val approvedDepositCount: Int = 0,
     val salesRecordCount: Int = 0
+)
+
+data class DayWiseDepositSummary(
+    val date: String,
+    val approvedAmount: Double,
+    val pendingAmount: Double,
+    val totalAmount: Double,
+    val approvedCount: Int,
+    val pendingCount: Int,
+    val entryCount: Int,
+    val memberCount: Int,
+    val entries: List<MemberTakaJoma>
 )
 
 object MemberSalesDuesCalculator {
@@ -77,7 +90,6 @@ object MemberSalesDuesCalculator {
         }
         val allowIdentityFallback = entry.memberId.isBlank() || entry.memberId == "admin_manual"
         if (!allowIdentityFallback) return false
-
         val cleanMemberCode = member.code.trim()
         val cleanEntryCode = entry.code.trim()
         if (cleanMemberCode.isNotEmpty() && cleanEntryCode.equals(cleanMemberCode, ignoreCase = true)) {
@@ -145,10 +157,8 @@ object MemberSalesDuesCalculator {
         for (member in members) {
             val memberSales = monthlySales.filter { matchesSalesRecord(it, member.code, member.name) }
             memberSales.forEach { matchedSalesIds.add(it.id) }
-
             val memberSubs = submissions.filter { matchesSubmissionToMember(it, member) }
             memberSubs.forEach { matchedSubmissionIds.add(it.id) }
-
             summaries.add(calculateForMember(member, memberSales, memberSubs))
         }
 
@@ -156,6 +166,7 @@ object MemberSalesDuesCalculator {
         val unmatchedSubs = submissions.filterNot { it.id in matchedSubmissionIds }
 
         val extraGroups = linkedMapOf<String, Pair<MutableList<MonthlySalesRecord>, MutableList<MemberTakaJoma>>>()
+
         fun groupKey(code: String, name: String): String {
             val cleanCode = code.trim().uppercase()
             val cleanName = normalizeText(name).uppercase()
@@ -167,6 +178,7 @@ object MemberSalesDuesCalculator {
             val pair = extraGroups.getOrPut(key) { mutableListOf<MonthlySalesRecord>() to mutableListOf() }
             pair.first.add(sale)
         }
+
         for (sub in unmatchedSubs) {
             val key = groupKey(sub.code, sub.name)
             val existingKey = if (extraGroups.containsKey(key)) {
@@ -191,7 +203,6 @@ object MemberSalesDuesCalculator {
                 ?: subRows.firstOrNull { it.name.isNotBlank() }?.name.orEmpty()
             val sampleArea = subRows.firstOrNull { it.area.isNotBlank() }?.area.orEmpty()
             val sampleDepot = subRows.firstOrNull { it.depot.isNotBlank() }?.depot.orEmpty()
-
             val totalTpSales = salesRows.sumOf { it.tpSales.coerceAtLeast(0.0) }
             // Dues uses TP+Vat only, never TP sales
             val totalTpPlusVat = salesRows.sumOf { it.tpPlusVat.coerceAtLeast(0.0) }
@@ -253,13 +264,49 @@ object MemberSalesDuesCalculator {
         val pendingDeposits = pendingEntries.sumOf { it.amount.coerceAtLeast(0.0) }
         val totalSales = monthlySales.sumOf { it.tpPlusVat.coerceAtLeast(0.0) } +
             members.sumOf { it.salesAmount.coerceAtLeast(0.0) }
+        val totalDues = buildAllMemberSummaries(members, monthlySales, submissions).sumOf { it.dues }
         return DepositsSalesNetSummary(
             totalDeposits = totalDeposits,
             pendingDeposits = pendingDeposits,
             totalSales = totalSales,
+            totalDues = totalDues,
             netBalance = totalDeposits - totalSales,
             approvedDepositCount = approvedEntries.size,
             salesRecordCount = monthlySales.size
         )
+    }
+
+    fun buildDayWiseDepositSummaries(
+        submissions: List<MemberTakaJoma>
+    ): List<DayWiseDepositSummary> {
+        return submissions
+            .filter { it.resolvedStatus != TakaJomaStatus.REJECTED }
+            .groupBy { it.date.trim().ifBlank { "Unknown" } }
+            .entries
+            .sortedByDescending { it.key }
+            .map { (date, entries) ->
+                val approvedEntries = entries.filter { it.resolvedStatus == TakaJomaStatus.APPROVED }
+                val pendingEntries = entries.filter { it.resolvedStatus == TakaJomaStatus.PENDING }
+                val approvedAmount = approvedEntries.sumOf { it.amount.coerceAtLeast(0.0) }
+                val pendingAmount = pendingEntries.sumOf { it.amount.coerceAtLeast(0.0) }
+                val memberKeys = entries.mapNotNull { entry ->
+                    entry.memberId.ifBlank { entry.code.ifBlank { entry.name } }
+                        .trim()
+                        .lowercase()
+                        .takeIf { it.isNotEmpty() }
+                }.distinct()
+
+                DayWiseDepositSummary(
+                    date = date,
+                    approvedAmount = approvedAmount,
+                    pendingAmount = pendingAmount,
+                    totalAmount = approvedAmount + pendingAmount,
+                    approvedCount = approvedEntries.size,
+                    pendingCount = pendingEntries.size,
+                    entryCount = entries.size,
+                    memberCount = memberKeys.size.coerceAtLeast(1),
+                    entries = entries
+                )
+            }
     }
 }

@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,10 +59,10 @@ import com.example.model.HisabTransaction
 import com.example.model.MemberTakaJoma
 import com.example.model.TakaJomaStatus
 import com.example.model.TxType
+import com.example.ui.components.GlassCardSurface
+import com.example.ui.components.SectionPanelCard
 import com.example.ui.components.TakaJomaStatusPill
 import com.example.ui.components.TransactionItemRow
-import com.example.ui.components.UnifiedPageCardSurface
-import com.example.ui.components.UnifiedPageSectionDivider
 import com.example.ui.theme.ExpenseCrimson
 import com.example.ui.theme.IncomeEmerald
 import com.example.ui.theme.IncomeEmeraldDark
@@ -137,19 +136,23 @@ fun MemberLendenScreen(
         measureColumnWidth("Taka", takaLabels, minWidth = 62.dp, maxWidth = 120.dp)
     }
 
-    UnifiedPageCardSurface(modifier = modifier) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        item {
+            GlassCardSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("member_lenden_summary_card"),
+                contentPadding = PaddingValues(vertical = 9.dp)
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .testTag("member_lenden_summary_card")
+                        .padding(horizontal = 12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -223,238 +226,232 @@ fun MemberLendenScreen(
                         .testTag("member_lenden_table_card")
                 ) {
                     if (submissions.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp, horizontal = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "No deposit entries yet. Tap 'Add Deposit' above to submit a deposit and view it here.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                    ) {
-                        val borderOverhead = 5.dp
-                        val baseTotal = baseSubmitW + baseSlW + baseNameW + baseTakaW + borderOverhead
-                        val extraWidth = (maxWidth - baseTotal).coerceAtLeast(0.dp)
-                        val submitColWidth = baseSubmitW + (extraWidth * 0.22f)
-                        val nameColWidth = baseNameW + (extraWidth * 0.48f)
-                        val takaColWidth = baseTakaW + (extraWidth * 0.30f)
-
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(tableHorizontalScroll)
+                                .padding(vertical = 32.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Column(
-                                modifier = Modifier.border(1.dp, borderColor)
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
                             ) {
-                                // Header Row: Submit | SL | Name | Taka
-                                Row(
-                                    modifier = Modifier
-                                        .height(IntrinsicSize.Min)
-                                        .background(MaterialTheme.colorScheme.primaryContainer)
-                                        .testTag("member_lenden_table_header"),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "No deposit entries yet. Tap 'Add Deposit' above to submit a deposit and view it here.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                        ) {
+                            val borderOverhead = 5.dp
+                            val baseTotal = baseSubmitW + baseSlW + baseNameW + baseTakaW + borderOverhead
+                            val extraWidth = (maxWidth - baseTotal).coerceAtLeast(0.dp)
+                            val submitColWidth = baseSubmitW + (extraWidth * 0.22f)
+                            val nameColWidth = baseNameW + (extraWidth * 0.48f)
+                            val takaColWidth = baseTakaW + (extraWidth * 0.30f)
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(tableHorizontalScroll)
+                            ) {
+                                Column(
+                                    modifier = Modifier.border(1.dp, borderColor)
                                 ) {
-                                    LendenHeaderCell("Submit", submitColWidth, tableHeaderStyle, textAlign = TextAlign.Center)
-                                    LendenVerticalBorder(borderColor)
-                                    LendenHeaderCell("SL", baseSlW, tableHeaderStyle, textAlign = TextAlign.Center)
-                                    LendenVerticalBorder(borderColor)
-                                    LendenHeaderCell("Name", nameColWidth, tableHeaderStyle)
-                                    LendenVerticalBorder(borderColor)
-                                    LendenHeaderCell("Taka", takaColWidth, tableHeaderStyle, textAlign = TextAlign.End)
-                                }
-
-                                HorizontalDivider(thickness = 1.dp, color = borderColor)
-
-                                submissions.forEachIndexed { index, entry ->
-                                    val slNumber = index + 1
-                                    val rowBg = if (index % 2 == 0) {
-                                        MaterialTheme.colorScheme.surface
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                    }
-
+                                    // Header Row: Submit | SL | Name | Taka
                                     Row(
                                         modifier = Modifier
                                             .height(IntrinsicSize.Min)
-                                            .background(rowBg)
-                                            .clickable { previewItem = slNumber to entry }
-                                            .testTag("member_lenden_row_${entry.id}"),
+                                            .background(MaterialTheme.colorScheme.primaryContainer)
+                                            .testTag("member_lenden_table_header"),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        // 1. Submit
-                                        Box(
-                                            modifier = Modifier
-                                                .width(submitColWidth)
-                                                .fillMaxHeight()
-                                                .padding(horizontal = 4.dp, vertical = 5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                val status = entry.resolvedStatus
-                                                Text(
-                                                    text = formatShortSubmitDate(entry.date),
-                                                    style = tableBodyStyle.copy(
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Medium
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    textAlign = TextAlign.Center,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = status.bnLabel,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                                    color = when (status) {
-                                                        TakaJomaStatus.APPROVED -> IncomeEmerald
-                                                        TakaJomaStatus.PENDING -> NagadAccent
-                                                        TakaJomaStatus.REJECTED -> ExpenseCrimson
-                                                    },
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
+                                        LendenHeaderCell("Submit", submitColWidth, tableHeaderStyle, textAlign = TextAlign.Center)
                                         LendenVerticalBorder(borderColor)
-
-                                        // 2. SL
-                                        Box(
-                                            modifier = Modifier
-                                                .width(baseSlW)
-                                                .fillMaxHeight()
-                                                .padding(horizontal = 4.dp, vertical = 5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = slNumber.toString().padStart(2, '0'),
-                                                style = tableBodyStyle.copy(fontWeight = FontWeight.Bold),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                textAlign = TextAlign.Center
-                                            )
-                                        }
+                                        LendenHeaderCell("SL", baseSlW, tableHeaderStyle, textAlign = TextAlign.Center)
                                         LendenVerticalBorder(borderColor)
+                                        LendenHeaderCell("Name", nameColWidth, tableHeaderStyle)
+                                        LendenVerticalBorder(borderColor)
+                                        LendenHeaderCell("Taka", takaColWidth, tableHeaderStyle, textAlign = TextAlign.End)
+                                    }
 
-                                        // 3. Name
-                                        Box(
+                                    HorizontalDivider(thickness = 1.dp, color = borderColor)
+
+                                    submissions.forEachIndexed { index, entry ->
+                                        val slNumber = index + 1
+                                        val rowBg = if (index % 2 == 0) {
+                                            MaterialTheme.colorScheme.surface
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        }
+
+                                        Row(
                                             modifier = Modifier
-                                                .width(nameColWidth)
-                                                .fillMaxHeight()
-                                                .padding(horizontal = 6.dp, vertical = 5.dp),
-                                            contentAlignment = Alignment.CenterStart
+                                                .height(IntrinsicSize.Min)
+                                                .background(rowBg)
+                                                .clickable { previewItem = slNumber to entry }
+                                                .testTag("member_lenden_row_${entry.id}"),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Column {
-                                                Text(
-                                                    text = entry.name,
-                                                    style = tableBodyStyle.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                val subInfo = listOfNotNull(
-                                                    entry.code.takeIf { it.isNotBlank() },
-                                                    entry.bankName.takeIf { it.isNotBlank() }?.substringBefore(" (")
-                                                ).joinToString(" • ")
-                                                if (subInfo.isNotBlank()) {
+                                            // 1. Submit
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(submitColWidth)
+                                                    .fillMaxHeight()
+                                                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    val status = entry.resolvedStatus
                                                     Text(
-                                                        text = subInfo,
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        text = formatShortSubmitDate(entry.date),
+                                                        style = tableBodyStyle.copy(
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        textAlign = TextAlign.Center,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
+                                                    Text(
+                                                        text = status.bnLabel,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                        color = when (status) {
+                                                            TakaJomaStatus.APPROVED -> IncomeEmerald
+                                                            TakaJomaStatus.PENDING -> NagadAccent
+                                                            TakaJomaStatus.REJECTED -> ExpenseCrimson
+                                                        },
+                                                        fontWeight = FontWeight.Bold
+                                                    )
                                                 }
                                             }
-                                        }
-                                        LendenVerticalBorder(borderColor)
+                                            LendenVerticalBorder(borderColor)
 
-                                        // 4. Taka
-                                        Box(
-                                            modifier = Modifier
-                                                .width(takaColWidth)
-                                                .fillMaxHeight()
-                                                .padding(horizontal = 6.dp, vertical = 5.dp),
-                                            contentAlignment = Alignment.CenterEnd
-                                        ) {
-                                            Text(
-                                                text = BanglaFormatters.formatBdt(entry.amount),
-                                                style = tableBodyStyle.copy(fontWeight = FontWeight.Bold),
-                                                color = IncomeEmerald,
-                                                textAlign = TextAlign.End,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
+                                            // 2. SL
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(baseSlW)
+                                                    .fillMaxHeight()
+                                                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = slNumber.toString().padStart(2, '0'),
+                                                    style = tableBodyStyle.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                            LendenVerticalBorder(borderColor)
 
-                                    if (index < submissions.lastIndex) {
-                                        HorizontalDivider(thickness = 1.dp, color = borderColor)
+                                            // 3. Name
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(nameColWidth)
+                                                    .fillMaxHeight()
+                                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                Column {
+                                                    Text(
+                                                        text = entry.name,
+                                                        style = tableBodyStyle.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val subInfo = listOfNotNull(
+                                                        entry.code.takeIf { it.isNotBlank() },
+                                                        entry.bankName.takeIf { it.isNotBlank() }?.substringBefore(" (")
+                                                    ).joinToString(" • ")
+                                                    if (subInfo.isNotBlank()) {
+                                                        Text(
+                                                            text = subInfo,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            LendenVerticalBorder(borderColor)
+
+                                            // 4. Taka
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(takaColWidth)
+                                                    .fillMaxHeight()
+                                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                                contentAlignment = Alignment.CenterEnd
+                                            ) {
+                                                Text(
+                                                    text = BanglaFormatters.formatBdt(entry.amount),
+                                                    style = tableBodyStyle.copy(fontWeight = FontWeight.Bold),
+                                                    color = IncomeEmerald,
+                                                    textAlign = TextAlign.End,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+
+                                        if (index < submissions.lastIndex) {
+                                            HorizontalDivider(thickness = 1.dp, color = borderColor)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                }
             }
+        }
 
-            if (transactions.isNotEmpty()) {
-                item { UnifiedPageSectionDivider() }
-
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
+        if (transactions.isNotEmpty()) {
+            item {
+                SectionPanelCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Personal Transactions",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            TextButton(onClick = { onAddPersonalTx(TxType.EXPENSE) }) {
-                                Text("+ Add")
-                            }
+                        Text(
+                            text = "Personal Transactions",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        TextButton(onClick = { onAddPersonalTx(TxType.EXPENSE) }) {
+                            Text("+ Add")
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        transactions.forEachIndexed { index, tx ->
-                            TransactionItemRow(
-                                transaction = tx,
-                                onEdit = null,
-                                onDelete = null,
-                                showDivider = index < transactions.lastIndex
-                            )
-                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    transactions.forEachIndexed { index, tx ->
+                        TransactionItemRow(
+                            transaction = tx,
+                            onEdit = null,
+                            onDelete = null,
+                            showDivider = index < transactions.lastIndex
+                        )
                     }
                 }
             }

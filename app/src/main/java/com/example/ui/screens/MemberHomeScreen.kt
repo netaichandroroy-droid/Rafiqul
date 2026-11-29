@@ -27,12 +27,14 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,12 +52,11 @@ import com.example.model.MemberSalesDuesCalculator
 import com.example.model.MemberTakaJoma
 import com.example.model.MonthlySalesRecord
 import com.example.model.TakaJomaStatus
-import com.example.ui.components.CleanHomeMetricTile
+import com.example.ui.components.GlossyInnerMetricTile
 import com.example.ui.components.MonthlySalesTableCard
-import com.example.ui.components.UnifiedPageCardSurface
-import com.example.ui.components.UnifiedPageSectionDivider
+import com.example.ui.components.glossyMetallicSurface
+import com.example.ui.components.hisab3DButtonSurface
 import com.example.ui.components.isMatchingMember
-import com.example.ui.theme.CardBorderSolid
 import com.example.ui.theme.ExpenseCrimson
 import com.example.ui.theme.GlassTextPrimary
 import com.example.ui.theme.GlassTextSecondary
@@ -118,265 +119,352 @@ fun MemberHomeScreen(
         }
     }
 
-    UnifiedPageCardSurface(
-        modifier = modifier,
-        accentColor = NeonCyan,
-        secondaryGlow = NeonPurple
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Hero Dashboard displaying Sales, Dues, and Total Submit Taka
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .testTag("member_home_hero_card")
-                ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Welcome, ${member.name}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = GlassTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .glossyMetallicSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        accentColor = NeonCyan,
+                        secondaryGlow = NeonPurple,
+                        borderWidth = 1.6.dp,
+                        isHero = true
                     )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Sales, Dues, Total Submit Taka 3-metric grid
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        HeroSummaryMetricTile(
-                            title = "TP+VAT sales",
-                            value = BanglaFormatters.formatBdt(salesAmount),
-                            highlightColor = GlassTextPrimary,
-                            accentColor = NeonCyan,
+                    .testTag("member_home_unified_card")
+            ) {
+                CompositionLocalProvider(LocalContentColor provides GlassTextPrimary) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Hero Dashboard displaying Sales, Dues, and Total Submit Taka
+                        Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("member_home_sales_box")
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 11.dp)
+                                .testTag("member_home_hero_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Welcome, ${member.name}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = GlassTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val details = listOfNotNull(
+                                        member.designation.takeIf { it.isNotBlank() },
+                                        member.depot.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    if (details.isNotBlank()) {
+                                        Text(
+                                            text = details,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = GlassTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color.White.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "${submissions.size} deposit(s)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = GlassTextPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Sales, Dues, Total Submit Taka 3-metric grid
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                HeroSummaryMetricTile(
+                                    title = "TP+VAT sales",
+                                    value = BanglaFormatters.formatBdt(salesAmount),
+                                    highlightColor = GlassTextPrimary,
+                                    accentColor = NeonCyan,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("member_home_sales_box")
+                                )
+                                HeroSummaryMetricTile(
+                                    title = "Dues",
+                                    value = BanglaFormatters.formatBdt(duesAmount),
+                                    highlightColor = if (duesAmount > 0.0) {
+                                        ExpenseCrimson
+                                    } else {
+                                        IncomeEmerald
+                                    },
+                                    accentColor = if (duesAmount > 0.0) ExpenseCrimson else NeonEmerald,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("member_home_dues_box")
+                                )
+                                HeroSummaryMetricTile(
+                                    title = "Total Deposit",
+                                    value = BanglaFormatters.formatBdt(totalSubmitTaka),
+                                    highlightColor = IncomeEmerald,
+                                    accentColor = NeonEmerald,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("member_home_submit_taka_box")
+                                )
+                            }
+
+                            if (pendingSubmitTaka > 0.0) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFFFFF3CD).copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = "Pending: ${BanglaFormatters.formatBdt(pendingSubmitTaka)} (${salesSummary.pendingCount})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NagadAccent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            if (advanceAmount > 0.0) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Advance: ${BanglaFormatters.formatBdt(advanceAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = IncomeEmerald,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.8.dp,
+                            color = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                         )
-                        HeroSummaryMetricTile(
-                            title = "Dues",
-                            value = BanglaFormatters.formatBdt(duesAmount),
-                            highlightColor = if (duesAmount > 0.0) {
-                                ExpenseCrimson
-                            } else {
-                                IncomeEmerald
+
+                        // Quick Action section for submitting Deposit Form
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Quick Action",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Button(
+                                onClick = onOpenTakaJomaForm,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .hisab3DButtonSurface(accentColor = NeonEmerald, cornerRadius = 12.dp)
+                                    .testTag("member_home_go_taka_joma_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Deposit Form", maxLines = 1)
+                            }
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.8.dp,
+                            color = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+
+                        // Detailed Breakdown section (Sales / Total Submit Taka / Dues) + Current Month
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Monthly & Overall Summary",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = BanglaFormatters.formatBanglaMonth(currentMonth),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                            )
+
+                            if (salesSummary.uploadedTpSales > 0.0) {
+                                MemberMetricListRow(
+                                    label = "Total TP sales (Info Only)",
+                                    value = BanglaFormatters.formatBdt(salesSummary.uploadedTpSales),
+                                    valueColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                )
+                            }
+                            MemberMetricListRow(
+                                label = "Total TP+VAT sales",
+                                value = BanglaFormatters.formatBdt(salesAmount),
+                                valueColor = MaterialTheme.colorScheme.onSurface
+                            )
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                            )
+                            MemberMetricListRow(
+                                label = "Approved Deposits",
+                                value = BanglaFormatters.formatBdt(totalSubmitTaka),
+                                valueColor = IncomeEmerald
+                            )
+                            if (pendingSubmitTaka > 0.0) {
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                )
+                                MemberMetricListRow(
+                                    label = "Pending Deposits (${salesSummary.pendingCount})",
+                                    value = BanglaFormatters.formatBdt(pendingSubmitTaka),
+                                    valueColor = NagadAccent
+                                )
+                            }
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                            )
+                            MemberMetricListRow(
+                                label = "Current Dues",
+                                value = BanglaFormatters.formatBdt(duesAmount),
+                                valueColor = if (duesAmount > 0.0) ExpenseCrimson else IncomeEmerald
+                            )
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                            )
+                            MemberMetricListRow(
+                                label = "This Month Approved (${monthApprovedSubmissions.size})",
+                                value = BanglaFormatters.formatBdt(monthSubmitTotal),
+                                valueColor = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.8.dp,
+                            color = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+
+                        // Uploaded Monthly Sales Table (code, name, TP sales, TP+Vat)
+                        MonthlySalesTableCard(
+                            title = "Sales List (${BanglaFormatters.formatBanglaMonth(selectedSalesMonth)})",
+                            records = displayedSalesRows,
+                            emptyMessage = "No sales data",
+                            highlightedMemberCode = member.code,
+                            highlightedMemberName = member.name,
+                            embeddedInOuterCard = true,
+                            headerAction = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { onShiftSalesMonth(-1) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("member_sales_prev_month_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = "Previous month"
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onShiftSalesMonth(1) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("member_sales_next_month_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Next month"
+                                        )
+                                    }
+                                }
                             },
-                            accentColor = if (duesAmount > 0.0) ExpenseCrimson else NeonEmerald,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("member_home_dues_box")
+                            filterContent = if (matchedMemberSalesRows.isNotEmpty()) {
+                                {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = !onlyMineFilter,
+                                            onClick = { onlyMineFilter = false },
+                                            label = {
+                                                Text("All (${monthSalesRecords.size})")
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        )
+                                        FilterChip(
+                                            selected = onlyMineFilter,
+                                            onClick = { onlyMineFilter = true },
+                                            label = {
+                                                Text("Mine (${matchedMemberSalesRows.size})")
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onRowClick = { record -> inspectingSalesRecord = record }
                         )
-                        HeroSummaryMetricTile(
-                            title = "Total Deposit",
-                            value = BanglaFormatters.formatBdt(totalSubmitTaka),
-                            highlightColor = IncomeEmerald,
-                            accentColor = NeonEmerald,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("member_home_submit_taka_box")
-                        )
-                    }
                     }
                 }
-            }
-
-            item { UnifiedPageSectionDivider() }
-
-            // Quick Action for submitting Deposit Form
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                ) {
-                    Text(
-                        text = "Quick Action",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Button(
-                        onClick = onOpenTakaJomaForm,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("member_home_go_taka_joma_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Deposit Form", maxLines = 1)
-                    }
-                }
-            }
-
-            item { UnifiedPageSectionDivider() }
-
-            // Detailed Breakdown (Sales / Total Submit Taka / Dues) + Current Month
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                ) {
-                    Text(
-                        text = "Monthly & Overall Summary",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = CardBorderSolid.copy(alpha = 0.35f)
-                    )
-
-                    if (salesSummary.uploadedTpSales > 0.0) {
-                        MemberMetricListRow(
-                            label = "Total TP sales (Info Only)",
-                            value = BanglaFormatters.formatBdt(salesSummary.uploadedTpSales),
-                            valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = CardBorderSolid.copy(alpha = 0.35f)
-                        )
-                    }
-                    MemberMetricListRow(
-                        label = "Total TP+VAT sales",
-                        value = BanglaFormatters.formatBdt(salesAmount),
-                        valueColor = MaterialTheme.colorScheme.onSurface
-                    )
-                    HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = CardBorderSolid.copy(alpha = 0.35f)
-                    )
-                    MemberMetricListRow(
-                        label = "Approved Deposits",
-                        value = BanglaFormatters.formatBdt(totalSubmitTaka),
-                        valueColor = IncomeEmerald
-                    )
-                    if (pendingSubmitTaka > 0.0) {
-                        HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = CardBorderSolid.copy(alpha = 0.35f)
-                        )
-                        MemberMetricListRow(
-                            label = "Pending Deposits (${salesSummary.pendingCount})",
-                            value = BanglaFormatters.formatBdt(pendingSubmitTaka),
-                            valueColor = NagadAccent
-                        )
-                    }
-                    HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = CardBorderSolid.copy(alpha = 0.35f)
-                    )
-                    MemberMetricListRow(
-                        label = "Current Dues (TP+VAT sales − Deposit)",
-                        value = BanglaFormatters.formatBdt(duesAmount),
-                        valueColor = if (duesAmount > 0.0) ExpenseCrimson else IncomeEmerald
-                    )
-                    HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = CardBorderSolid.copy(alpha = 0.35f)
-                    )
-                    MemberMetricListRow(
-                        label = "This Month Approved (${monthApprovedSubmissions.size})",
-                        value = BanglaFormatters.formatBdt(monthSubmitTotal),
-                        valueColor = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            item { UnifiedPageSectionDivider() }
-
-            // Uploaded Monthly Sales Table (code, name, TP sales, TP+Vat)
-            item {
-                MonthlySalesTableCard(
-                    title = "Sales List (${BanglaFormatters.formatBanglaMonth(selectedSalesMonth)})",
-                    records = displayedSalesRows,
-                    emptyMessage = "No sales uploaded for ${BanglaFormatters.formatBanglaMonth(selectedSalesMonth)} yet.",
-                    highlightedMemberCode = member.code,
-                    highlightedMemberName = member.name,
-                    embeddedInOuterCard = true,
-                headerAction = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { onShiftSalesMonth(-1) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("member_sales_prev_month_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Previous month"
-                            )
-                        }
-                        IconButton(
-                            onClick = { onShiftSalesMonth(1) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("member_sales_next_month_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Next month"
-                            )
-                        }
-                    }
-                },
-                filterContent = if (matchedMemberSalesRows.isNotEmpty()) {
-                    {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = !onlyMineFilter,
-                                onClick = { onlyMineFilter = false },
-                                label = {
-                                    Text("All (${monthSalesRecords.size})")
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                            FilterChip(
-                                selected = onlyMineFilter,
-                                onClick = { onlyMineFilter = true },
-                                label = {
-                                    Text("Mine (${matchedMemberSalesRows.size})")
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                        }
-                    }
-                } else {
-                    null
-                },
-                onRowClick = { record -> inspectingSalesRecord = record }
-            )
             }
         }
     }
@@ -416,10 +504,10 @@ private fun HeroSummaryMetricTile(
     accentColor: Color = NeonCyan,
     subtitle: String = ""
 ) {
-    CleanHomeMetricTile(
+    GlossyInnerMetricTile(
         modifier = modifier,
         accentColor = accentColor,
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(14.dp)
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
             Text(

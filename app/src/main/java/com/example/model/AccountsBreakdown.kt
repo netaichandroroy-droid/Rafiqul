@@ -61,12 +61,12 @@ object AccountsBreakdownCalculator {
             val amount = tx.amount.coerceAtLeast(0.0)
             val isIncome = tx.resolvedType == TxType.INCOME
             val resolved = resolveChannel(tx, submissionById)
-
             when (resolved.accountType) {
                 AccountType.CASH -> {
                     cashCount += 1
                     if (isIncome) cashIncome += amount else cashExpense += amount
                 }
+
                 AccountType.MOBILE_BANK -> {
                     mobileCount += 1
                     if (isIncome) mobileIncome += amount else mobileExpense += amount
@@ -76,6 +76,7 @@ object AccountsBreakdownCalculator {
                     acc.txCount += 1
                     if (isIncome) acc.income += amount else acc.expense += amount
                 }
+
                 AccountType.BANK -> {
                     bankCount += 1
                     if (isIncome) bankIncome += amount else bankExpense += amount
@@ -117,6 +118,59 @@ object AccountsBreakdownCalculator {
             totalExpense = totalExpense,
             grandTotalBalance = grandTotal
         )
+    }
+
+    fun buildPaymentMethodTotals(
+        transactions: List<HisabTransaction>,
+        submissions: List<MemberTakaJoma> = emptyList()
+    ): List<AccountChannelTotal> {
+        val submissionById = submissions.associateBy { it.id }
+        val seenSubmissionIds = hashSetOf<String>()
+        val channelMap = linkedMapOf<String, ChannelAccumulator>()
+
+        for (tx in transactions) {
+            if (tx.id.startsWith(TAKA_JOMA_PREFIX)) {
+                seenSubmissionIds += tx.id.removePrefix(TAKA_JOMA_PREFIX)
+            }
+            val amount = tx.amount.coerceAtLeast(0.0)
+            val isIncome = tx.resolvedType == TxType.INCOME
+            val resolved = resolveChannel(tx, submissionById)
+            val displayLabel = if (resolved.channelLabel == "General Bank") {
+                "Bank"
+            } else {
+                resolved.channelLabel
+            }
+            val acc = channelMap.getOrPut(displayLabel) {
+                ChannelAccumulator(displayLabel, resolved.accountType)
+            }
+            acc.txCount += 1
+            if (isIncome) acc.income += amount else acc.expense += amount
+        }
+
+        for (entry in submissions) {
+            if (entry.resolvedStatus != TakaJomaStatus.APPROVED || entry.id in seenSubmissionIds) {
+                continue
+            }
+            val resolved = if (entry.bankName.isNotBlank()) {
+                classifyMethodName(entry.bankName)
+            } else {
+                ResolvedChannel(AccountType.CASH, "Cash")
+            }
+            val displayLabel = if (resolved.channelLabel == "General Bank") {
+                "Bank"
+            } else {
+                resolved.channelLabel
+            }
+            val acc = channelMap.getOrPut(displayLabel) {
+                ChannelAccumulator(displayLabel, resolved.accountType)
+            }
+            acc.txCount += 1
+            acc.income += entry.amount.coerceAtLeast(0.0)
+        }
+
+        return channelMap.values
+            .map { it.toChannelTotal() }
+            .sortedByDescending { kotlin.math.abs(it.balance) }
     }
 
     private fun mobileBankSummaryOrFallback(summary: AccountTypeSummary): AccountTypeSummary = summary
@@ -198,7 +252,6 @@ object AccountsBreakdownCalculator {
         ) {
             return ResolvedChannel(AccountType.CASH, "Cash")
         }
-
         val matchedMfs = matchKnownMobileBank(cleaned)
         if (matchedMfs != null) {
             return ResolvedChannel(AccountType.MOBILE_BANK, matchedMfs)
@@ -210,7 +263,6 @@ object AccountsBreakdownCalculator {
         ) {
             return ResolvedChannel(AccountType.MOBILE_BANK, methodShort.ifBlank { "Mobile Bank" })
         }
-
         val matchedBank = matchKnownBank(cleaned)
         return ResolvedChannel(AccountType.BANK, matchedBank ?: methodShort.ifBlank { "General Bank" })
     }

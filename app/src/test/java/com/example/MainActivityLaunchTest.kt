@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -15,6 +16,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.example.auth.AppLockCredentialStore
 import com.example.auth.PasswordHasher
+import com.example.data.AppUpdatePrefsStore
 import com.example.data.LocalTransactionStore
 import com.example.data.MemberStore
 import com.example.data.MemberTakaJomaStore
@@ -45,6 +47,7 @@ class MainActivityLaunchTest {
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
         AppLockCredentialStore(context).logout()
+        AppUpdatePrefsStore(context).setAutoUpdateEnabled(false)
     }
 
     @Test
@@ -149,53 +152,44 @@ class MainActivityLaunchTest {
 
             composeRule.onNodeWithTag("nav_reports").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("report_selection_screen").assertIsDisplayed()
-            composeRule.onNodeWithTag("compact_report_calendar_bar").assertIsDisplayed()
-            composeRule.onNodeWithTag("overview_calendar_button").assertIsDisplayed()
-            composeRule.onNodeWithTag("report_menu_monthly").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("report_menu_mpo_wise").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("report_menu_am_wise").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("report_menu_region_wise").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("reports_nav_popup_menu").assertIsDisplayed()
+            composeRule.onNodeWithTag("nav_report_popup_monthly").assertIsDisplayed()
+            composeRule.onNodeWithTag("nav_report_popup_mpo_wise").assertIsDisplayed()
+            composeRule.onNodeWithTag("nav_report_popup_am_wise").assertIsDisplayed()
+            composeRule.onNodeWithTag("nav_report_popup_region_wise").assertIsDisplayed()
 
-            composeRule.onNodeWithTag("report_menu_mpo_wise").performScrollTo().performClick()
+            composeRule.onNodeWithTag("nav_report_popup_mpo_wise").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("report_full_page_card_mpo_wise").assertIsDisplayed()
-            composeRule.onNodeWithTag("report_totals_strip")
-                .performScrollTo()
-                .assertIsDisplayed()
-            composeRule.onNodeWithTag("report_subpage_back_button").performClick()
-            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("mpo_report_total_row").assertIsDisplayed()
 
-            composeRule.onNodeWithTag("report_menu_am_wise").performScrollTo().performClick()
+            composeRule.onNodeWithTag("nav_reports").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("nav_report_popup_am_wise").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("report_full_page_card_am_wise").assertIsDisplayed()
-            composeRule.onNodeWithTag("report_totals_strip")
-                .performScrollTo()
-                .assertIsDisplayed()
-            composeRule.onNodeWithTag("report_subpage_back_button").performClick()
-            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("grouped_report_total_row_am_wise").assertIsDisplayed()
 
-            composeRule.onNodeWithTag("report_menu_region_wise").performScrollTo().performClick()
+            composeRule.onNodeWithTag("nav_reports").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("nav_report_popup_region_wise").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("report_full_page_card_region_wise").assertIsDisplayed()
-            composeRule.onNodeWithTag("report_totals_strip")
-                .performScrollTo()
-                .assertIsDisplayed()
-            composeRule.onNodeWithTag("report_subpage_back_button").performClick()
-            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("grouped_report_total_row_region_wise").assertIsDisplayed()
 
-            composeRule.onNodeWithTag("report_menu_monthly").performScrollTo().performClick()
+            composeRule.onNodeWithTag("nav_reports").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("nav_report_popup_monthly").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("report_full_page_card_monthly").assertIsDisplayed()
+            composeRule.onNodeWithTag("report_subpage_back_button").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("report_selection_screen").assertIsDisplayed()
 
             composeRule.onNodeWithTag("nav_accounts").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("accounts_total_hero_card").assertIsDisplayed()
-            composeRule.onNodeWithTag("account_card_cash").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("account_card_mobile_bank").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("account_card_bank").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("all_accounts_grand_total_row").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("all_banks_combined_total_row").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("accounts_member_payment_methods_header").assertIsDisplayed()
 
             composeRule.onNodeWithTag("nav_settings").performClick()
             composeRule.waitForIdle()
@@ -300,13 +294,17 @@ class MainActivityLaunchTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("firestore_net_balance_card").assertIsDisplayed()
             composeRule.onNodeWithTag("firestore_net_balance_amount").assertIsDisplayed()
-            composeRule.onNodeWithTag("firestore_total_deposits_value").assertIsDisplayed()
             composeRule.onNodeWithTag("firestore_total_sales_value").assertIsDisplayed()
+            composeRule.onNodeWithTag("firestore_total_deposits_value").assertIsDisplayed()
             composeRule.onNodeWithTag("firestore_net_balance_status").assertIsDisplayed()
             composeRule.onNodeWithTag("hero_balance_card").assertIsDisplayed()
-            composeRule.onNodeWithText("+৳ 1,000").assertIsDisplayed()
-            composeRule.onNodeWithText("৳ 3,500").assertIsDisplayed()
-            composeRule.onNodeWithText("৳ 2,500").assertIsDisplayed()
+            composeRule.onNodeWithTag("firestore_net_balance_amount").assertTextEquals("+৳ 1,000")
+            composeRule.onNodeWithTag("firestore_total_sales_value").assertTextEquals("৳ 2,500")
+            composeRule.onNodeWithTag("firestore_total_deposits_value").assertTextEquals("৳ 3,500")
+            composeRule.onNodeWithText("Total Sales (TP+VAT)").assertIsDisplayed()
+            composeRule.onNodeWithText("Sales & Dues")
+                .performScrollTo()
+                .assertIsDisplayed()
         }
     }
 
@@ -460,4 +458,3 @@ class MainActivityLaunchTest {
         }
     }
 }
-

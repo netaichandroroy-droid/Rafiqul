@@ -4,6 +4,7 @@ import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountBalance
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,11 +59,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,11 +73,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -114,6 +131,9 @@ import com.example.ui.components.glossyMetallicSurface
 import com.example.ui.components.hisab3DFieldDepth
 import com.example.ui.components.isSuccessFeedbackMessage
 import com.example.ui.theme.BrandDeep
+import com.example.ui.theme.GlassTextPrimary
+import com.example.ui.theme.GlassTextSecondary
+import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.screens.AccountsScreen
@@ -129,6 +149,7 @@ import com.example.ui.screens.SalesUploadScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TransactionModalSheet
 import com.example.ui.screens.TransactionsScreen
+import com.example.ui.screens.reportCategoryGlowColor
 import com.example.ui.screens.reportCategoryIcon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -179,8 +200,9 @@ fun HisabMainApp(
     val driveBackupStore = remember(context) { GoogleDriveBackupStore(context) }
     val cloudSyncPrefs = remember(context) { CloudSyncPrefsStore(context) }
     val aiCallCenterPrefs = remember(context) { AiCallCenterPrefsStore(context) }
+
     val viewModel: LocalHisabViewModel = viewModel(
-        key = "local_hisab_$syncOwnerUid",
+        key = "local_hisab_admin",
         factory = viewModelFactory {
             initializer {
                 LocalHisabViewModel(
@@ -199,6 +221,11 @@ fun HisabMainApp(
             }
         }
     )
+
+    LaunchedEffect(cloudSyncRepository) {
+        viewModel.attachCloudSyncRepository(cloudSyncRepository)
+    }
+
     val transactions by viewModel.transactions.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
     val onlinePaymentConfig by viewModel.onlinePaymentConfig.collectAsStateWithLifecycle()
@@ -246,6 +273,7 @@ fun HisabMainApp(
     ) {
         MondayAutoCallScheduler.syncSchedule(context)
     }
+
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -254,8 +282,9 @@ fun HisabMainApp(
     var editingTransaction by remember { mutableStateOf<HisabTransaction?>(null) }
     var deletingTransaction by remember { mutableStateOf<HisabTransaction?>(null) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
-    var showQuickAddMemberSheet by remember { mutableStateOf(false) }
+    var showQuickAddMemberSheet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showMemberAppLinkDialog by remember { mutableStateOf(false) }
+    var showReportMenuPopup by remember { mutableStateOf(false) }
     var exportPictureCategory by remember { mutableStateOf(ReportCategory.MONTHLY) }
     var memberAppDownloadUrl by remember { mutableStateOf(memberAppLinkStore.getDownloadUrl()) }
     var appLoginId by remember { mutableStateOf(credentialStore.getLoginId()) }
@@ -269,9 +298,39 @@ fun HisabMainApp(
     var activeSuccessSeq by remember { mutableStateOf(0L) }
     val signedInCloudEmail = cloudSyncState.accountEmail.trim()
 
+    var driveConsentLauncherRef: androidx.activity.result.ActivityResultLauncher<Intent>? = null
+
     val executeDriveWithToken: (DrivePendingAction, String, String) -> Unit = { action, token, hintEmail ->
         val onUnauthorized: suspend () -> Unit = {
             GoogleDriveBackupClient.clearCachedToken(context, token)
+        }
+        val onRefreshTokenAfter401: suspend (String) -> DriveTokenResult = { targetEmail ->
+            val emailToUse = targetEmail.trim().ifBlank {
+                hintEmail.trim().ifBlank {
+                    driveState.connectedEmail.trim().ifBlank { signedInCloudEmail }
+                }
+            }
+            GoogleDriveBackupClient.acquireAccessTokenViaGoogleAuthUtil(context, emailToUse)
+        }
+        val onNeedsConsent: (Intent, String) -> Unit = { consentIntent, consentEmail ->
+            pendingDriveAction = action
+            pendingDriveEmail = consentEmail
+            val launcher = driveConsentLauncherRef
+            if (launcher != null) {
+                runCatching {
+                    launcher.launch(consentIntent)
+                }.onFailure {
+                    pendingDriveAction = null
+                    pendingDriveEmail = ""
+                    driveAuthBlockedEmail = consentEmail.ifBlank { signedInCloudEmail.ifBlank { "Google Account" } }
+                    showDriveBlockedDialog = true
+                }
+            } else {
+                pendingDriveAction = null
+                pendingDriveEmail = ""
+                driveAuthBlockedEmail = consentEmail.ifBlank { signedInCloudEmail.ifBlank { "Google Account" } }
+                showDriveBlockedDialog = true
+            }
         }
         when (action) {
             DrivePendingAction.CONNECT,
@@ -279,24 +338,34 @@ fun HisabMainApp(
             DrivePendingAction.SWITCH_ACCOUNT -> viewModel.completeDriveConnect(
                 accessToken = token,
                 hintEmail = hintEmail,
-                onUnauthorized = onUnauthorized
+                silent = (action == DrivePendingAction.AUTO_CONNECT_FROM_CLOUD),
+                autoRestoreIfLocalEmpty = true,
+                onUnauthorized = onUnauthorized,
+                onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                onNeedsConsent = onNeedsConsent
             )
             DrivePendingAction.BACKUP_MANUAL -> viewModel.backupAllToGoogleDrive(
                 accessToken = token,
                 silent = false,
                 hintEmail = hintEmail,
-                onUnauthorized = onUnauthorized
+                onUnauthorized = onUnauthorized,
+                onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                onNeedsConsent = onNeedsConsent
             )
             DrivePendingAction.BACKUP_SILENT -> viewModel.backupAllToGoogleDrive(
                 accessToken = token,
                 silent = true,
                 hintEmail = hintEmail,
-                onUnauthorized = onUnauthorized
+                onUnauthorized = onUnauthorized,
+                onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                onNeedsConsent = null
             )
             DrivePendingAction.RESTORE -> viewModel.restoreAllFromGoogleDrive(
                 accessToken = token,
                 hintEmail = hintEmail,
-                onUnauthorized = onUnauthorized
+                onUnauthorized = onUnauthorized,
+                onRefreshTokenAfter401 = onRefreshTokenAfter401,
+                onNeedsConsent = onNeedsConsent
             )
         }
     }
@@ -312,9 +381,6 @@ fun HisabMainApp(
         val isInteractive = action != DrivePendingAction.BACKUP_SILENT &&
             action != DrivePendingAction.AUTO_CONNECT_FROM_CLOUD
         if (activityResult.resultCode != Activity.RESULT_OK) {
-            if (action == DrivePendingAction.AUTO_CONNECT_FROM_CLOUD && email.isNotBlank()) {
-                driveBackupStore.markAutoLinkSkipped(email)
-            }
             if (isInteractive) {
                 val blockedEmail = email.ifBlank { signedInCloudEmail.ifBlank { "Google Account" } }
                 driveAuthBlockedEmail = blockedEmail
@@ -326,9 +392,13 @@ fun HisabMainApp(
             when (val res = GoogleDriveBackupClient.acquireAccessTokenViaGoogleAuthUtil(context, email)) {
                 is DriveTokenResult.Success -> {
                     driveAuthBlockedEmail = null
+                    viewModel.markDriveNeedsReauth(false)
                     executeDriveWithToken(action, res.accessToken, res.accountEmail)
                 }
                 is DriveTokenResult.NeedsConsent -> {
+                    if (action == DrivePendingAction.BACKUP_SILENT) {
+                        viewModel.markDriveNeedsReauth(true)
+                    }
                     if (isInteractive) {
                         val blockedEmail = email.ifBlank { signedInCloudEmail.ifBlank { "Google Account" } }
                         driveAuthBlockedEmail = blockedEmail
@@ -348,6 +418,7 @@ fun HisabMainApp(
             }
         }
     }
+    driveConsentLauncherRef = driveConsentLauncher
 
     val accountPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -376,6 +447,7 @@ fun HisabMainApp(
         scope.launch {
             when (val res = GoogleDriveBackupClient.acquireAccessTokenViaGoogleAuthUtil(context, chosenEmail)) {
                 is DriveTokenResult.Success -> {
+                    viewModel.markDriveNeedsReauth(false)
                     executeDriveWithToken(action, res.accessToken, res.accountEmail)
                 }
                 is DriveTokenResult.NeedsConsent -> {
@@ -411,11 +483,12 @@ fun HisabMainApp(
                 when (val res = GoogleDriveBackupClient.acquireAccessTokenViaGoogleAuthUtil(context, targetEmail)) {
                     is DriveTokenResult.Success -> {
                         driveAuthBlockedEmail = null
+                        viewModel.markDriveNeedsReauth(false)
                         executeDriveWithToken(action, res.accessToken, res.accountEmail)
                     }
                     is DriveTokenResult.NeedsConsent -> {
-                        if (action == DrivePendingAction.AUTO_CONNECT_FROM_CLOUD) {
-                            driveBackupStore.markAutoLinkSkipped(targetEmail)
+                        if (action == DrivePendingAction.BACKUP_SILENT) {
+                            viewModel.markDriveNeedsReauth(true)
                         } else if (canLaunchUi) {
                             pendingDriveAction = action
                             pendingDriveEmail = res.accountEmail
@@ -431,9 +504,6 @@ fun HisabMainApp(
                         }
                     }
                     is DriveTokenResult.Failure -> {
-                        if (action == DrivePendingAction.AUTO_CONNECT_FROM_CLOUD) {
-                            driveBackupStore.markAutoLinkSkipped(targetEmail)
-                        }
                         if (canLaunchUi) {
                             val keepBoundEmail = action == DrivePendingAction.CONNECT && signedInCloudEmail.isNotBlank()
                             if (res.isNetworkError) {
@@ -488,13 +558,13 @@ fun HisabMainApp(
             action != DrivePendingAction.AUTO_CONNECT_FROM_CLOUD
         val authClient = context.findActivity()?.let { Identity.getAuthorizationClient(it) }
             ?: Identity.getAuthorizationClient(context)
-
         if (activityResult.resultCode == Activity.RESULT_OK && activityResult.data != null) {
             try {
                 val authResult = authClient.getAuthorizationResultFromIntent(activityResult.data)
                 val accessToken = authResult.accessToken
                 if (!accessToken.isNullOrBlank()) {
                     driveAuthBlockedEmail = null
+                    viewModel.markDriveNeedsReauth(false)
                     executeDriveWithToken(action, accessToken, preferredEmail)
                     return@rememberLauncherForActivityResult
                 }
@@ -524,9 +594,6 @@ fun HisabMainApp(
                 "AuthorizationClient returned resultCode=${activityResult.resultCode} with null data"
             )
             if (activityResult.resultCode == Activity.RESULT_CANCELED) {
-                if (action == DrivePendingAction.AUTO_CONNECT_FROM_CLOUD && preferredEmail.isNotBlank()) {
-                    driveBackupStore.markAutoLinkSkipped(preferredEmail)
-                }
                 if (canLaunchUi) {
                     driveAuthBlockedEmail = preferredEmail.ifBlank { signedInCloudEmail.ifBlank { "Google Account" } }
                     showDriveBlockedDialog = true
@@ -534,7 +601,6 @@ fun HisabMainApp(
                 return@rememberLauncherForActivityResult
             }
         }
-
         if (canLaunchUi) {
             launchNativeDriveFallback(action, preferredEmail)
         }
@@ -544,14 +610,13 @@ fun HisabMainApp(
         val canLaunchUi = action != DrivePendingAction.BACKUP_SILENT &&
             action != DrivePendingAction.AUTO_CONNECT_FROM_CLOUD
         val forceAccountChooser = action == DrivePendingAction.SWITCH_ACCOUNT ||
-            (action == DrivePendingAction.CONNECT && signedInCloudEmail.isBlank())
+            (action == DrivePendingAction.CONNECT && signedInCloudEmail.isBlank() && driveState.connectedEmail.isBlank())
         val preferredEmail = when {
             forceAccountChooser -> ""
             action == DrivePendingAction.AUTO_CONNECT_FROM_CLOUD -> signedInCloudEmail
-            action == DrivePendingAction.CONNECT -> signedInCloudEmail
+            action == DrivePendingAction.CONNECT -> driveState.connectedEmail.trim().ifBlank { signedInCloudEmail }
             else -> driveState.connectedEmail.trim().ifBlank { signedInCloudEmail }
         }
-
         if (forceAccountChooser) {
             launchNativeDriveFallback(action, "")
         } else {
@@ -580,14 +645,15 @@ fun HisabMainApp(
                                 pendingDriveEmail = ""
                                 launchNativeDriveFallback(action, preferredEmail)
                             }
-                        } else if (action == DrivePendingAction.AUTO_CONNECT_FROM_CLOUD && preferredEmail.isNotBlank()) {
-                            // Never force-show OAuth 403 block automatically after sign-in
-                            driveBackupStore.markAutoLinkSkipped(preferredEmail)
+                        } else if (preferredEmail.isNotBlank()) {
+                            // Silently attempt background OAuth token via GoogleAuthUtil
+                            launchNativeDriveFallback(action, preferredEmail)
                         }
                     } else {
                         val token = result.accessToken
                         if (!token.isNullOrBlank()) {
                             driveAuthBlockedEmail = null
+                            viewModel.markDriveNeedsReauth(false)
                             executeDriveWithToken(action, token, preferredEmail)
                         } else if (canLaunchUi || preferredEmail.isNotBlank()) {
                             launchNativeDriveFallback(action, preferredEmail)
@@ -792,7 +858,11 @@ fun HisabMainApp(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.attachContext(context)
         viewModel.refreshSharedData()
+        if (driveState.safDocumentUri.isNotBlank() && viewModel.isLocalDataEmpty()) {
+            viewModel.restoreFromSafIfLocalEmpty(context)
+        }
     }
 
     LaunchedEffect(cloudSyncState.lastSyncedAtMs) {
@@ -803,6 +873,34 @@ fun HisabMainApp(
         val syncedLoginId = credentialStore.getLoginId()
         if (syncedLoginId != appLoginId) {
             appLoginId = syncedLoginId
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestDriveState by rememberUpdatedState(driveState)
+    val latestSignedInCloudEmail by rememberUpdatedState(signedInCloudEmail)
+    val latestRequestDriveAuthAndRun by rememberUpdatedState(requestDriveAuthAndRun)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.refreshSharedData()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.flushPendingDriveBackup(context)
+                    val state = latestDriveState
+                    if (state.isConnected && state.autoBackupEnabled && viewModel.hasPendingDriveBackup()) {
+                        if (state.oauthConnected) {
+                            latestRequestDriveAuthAndRun(DrivePendingAction.BACKUP_SILENT)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -817,8 +915,38 @@ fun HisabMainApp(
         if (driveState.oauthConnected && restoredEmail.isNotBlank()) {
             if (!primedDriveEmail.equals(restoredEmail, ignoreCase = true)) {
                 primedDriveEmail = restoredEmail
-                withContext(Dispatchers.IO) {
+                val primeRes = withContext(Dispatchers.IO) {
                     GoogleDriveBackupClient.acquireAccessTokenViaGoogleAuthUtil(context, restoredEmail)
+                }
+                when (primeRes) {
+                    is DriveTokenResult.Success -> {
+                        viewModel.markDriveNeedsReauth(false)
+                        if (viewModel.isLocalDataEmpty()) {
+                            viewModel.restoreFromDriveIfLocalEmpty(
+                                accessToken = primeRes.accessToken,
+                                hintEmail = primeRes.accountEmail,
+                                onUnauthorized = {
+                                    GoogleDriveBackupClient.clearCachedToken(context, primeRes.accessToken)
+                                },
+                                onRefreshTokenAfter401 = { targetEmail ->
+                                    GoogleDriveBackupClient.acquireAccessTokenViaGoogleAuthUtil(
+                                        context,
+                                        targetEmail.ifBlank { restoredEmail }
+                                    )
+                                }
+                            )
+                        } else if (driveState.autoBackupEnabled && viewModel.hasPendingDriveBackup()) {
+                            executeDriveWithToken(
+                                DrivePendingAction.BACKUP_SILENT,
+                                primeRes.accessToken,
+                                primeRes.accountEmail
+                            )
+                        }
+                    }
+                    is DriveTokenResult.NeedsConsent -> {
+                        viewModel.markDriveNeedsReauth(true)
+                    }
+                    is DriveTokenResult.Failure -> Unit
                 }
             }
             if (signedInCloudEmail.isNotBlank()) {
@@ -844,7 +972,6 @@ fun HisabMainApp(
 
     LaunchedEffect(autoBackupRevision) {
         if (autoBackupRevision > 0 && driveState.isConnected && driveState.autoBackupEnabled) {
-            delay(1200)
             if (driveState.safDocumentUri.isNotBlank()) {
                 viewModel.backupAllToSafUri(
                     context = context,
@@ -854,6 +981,7 @@ fun HisabMainApp(
                 )
             }
             if (driveState.oauthConnected) {
+                delay(300)
                 requestDriveAuthAndRun(DrivePendingAction.BACKUP_SILENT)
             }
         }
@@ -931,7 +1059,6 @@ fun HisabMainApp(
                     } else {
                         SettingsSubPage.MAIN
                     },
-                    dockedEdgeToEdge = true,
                     onBackFromSubPage = { viewModel.openSettingsSubPage(SettingsSubPage.MAIN) },
                     onBackFromReportDetail = { viewModel.closeReportDetail() },
                     onOpenMemberList = {
@@ -953,11 +1080,31 @@ fun HisabMainApp(
                                 selected = selected,
                                 testTag = "nav_${tab.name.lowercase()}",
                                 onClick = {
-                                    viewModel.selectTab(tab)
+                                    if (tab == HisabTab.REPORTS) {
+                                        showReportMenuPopup = !showReportMenuPopup
+                                    } else {
+                                        showReportMenuPopup = false
+                                        viewModel.selectTab(tab)
+                                    }
+                                },
+                                popupContent = if (tab == HisabTab.REPORTS && showReportMenuPopup) {
+                                    {
+                                        ReportNavbarPopupMenu(
+                                            selectedCategory = controls.selectedReportCategory,
+                                            isReportsActive = controls.selectedTab == HisabTab.REPORTS &&
+                                                controls.isReportDetailOpen,
+                                            onDismiss = { showReportMenuPopup = false },
+                                            onSelectCategory = { category ->
+                                                showReportMenuPopup = false
+                                                viewModel.openReportCategory(category)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    null
                                 }
                             )
-                        },
-                        dockedEdgeToEdge = true
+                        }
                     )
                 }
             },
@@ -975,20 +1122,39 @@ fun HisabMainApp(
                     ) {
                         HisabTab.entries.forEach { tab ->
                             val selected = controls.selectedTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = {
-                                    viewModel.selectTab(tab)
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = tabIcon(tab, selected),
-                                        contentDescription = tab.label
+                            Box {
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = {
+                                        if (tab == HisabTab.REPORTS) {
+                                            showReportMenuPopup = !showReportMenuPopup
+                                        } else {
+                                            showReportMenuPopup = false
+                                            viewModel.selectTab(tab)
+                                        }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = tabIcon(tab, selected),
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
+                                )
+                                if (tab == HisabTab.REPORTS && showReportMenuPopup) {
+                                    ReportNavbarPopupMenu(
+                                        selectedCategory = controls.selectedReportCategory,
+                                        isReportsActive = controls.selectedTab == HisabTab.REPORTS &&
+                                            controls.isReportDetailOpen,
+                                        onDismiss = { showReportMenuPopup = false },
+                                        onSelectCategory = { category ->
+                                            showReportMenuPopup = false
+                                            viewModel.openReportCategory(category)
+                                        }
                                     )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
-                            )
+                                }
+                            }
                         }
                     }
                 }
@@ -1055,7 +1221,8 @@ fun HisabMainApp(
                         )
 
                         HisabTab.ACCOUNTS -> AccountsScreen(
-                            transactions = transactions
+                            transactions = transactions,
+                            memberTakaJomaList = takaJomaList
                         )
 
                         HisabTab.SETTINGS -> when (controls.settingsSubPage) {
@@ -1081,7 +1248,10 @@ fun HisabMainApp(
                                 onOpenAiCallCenter = { viewModel.openSettingsSubPage(SettingsSubPage.AI_CALL_CENTER) },
                                 onOpenMemberAppLink = { showMemberAppLinkDialog = true },
                                 onOpenChangePassword = { showChangePasswordDialog = true },
-                                onAppLogout = onAppLogout,
+                                onAppLogout = {
+                                    viewModel.flushPendingDriveBackup(context)
+                                    onAppLogout()
+                                },
                                 onExportJson = { jsonExportLauncher.launch("rafiqul-hisab-full-backup.json") },
                                 onRestoreJson = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
                                 onExportPicture = {
@@ -1104,6 +1274,10 @@ fun HisabMainApp(
                                             DrivePendingAction.CONNECT
                                         }
                                     )
+                                },
+                                onRefreshGoogleDriveAccess = {
+                                    driveBackupStore.clearAutoLinkSkipped()
+                                    requestDriveAuthAndRun(DrivePendingAction.CONNECT)
                                 },
                                 onLinkGoogleDriveFile = {
                                     driveSafCreateLauncher.launch(GoogleDriveBackupClient.BACKUP_FILE_NAME)
@@ -1183,7 +1357,9 @@ fun HisabMainApp(
                                 onSaveMember = viewModel::saveMember,
                                 onToggleActive = viewModel::toggleMemberActive,
                                 onDeleteMember = viewModel::deleteMember,
-                                onResetPassword = { member -> viewModel.resetMemberPassword(member.id) }
+                                onResetPassword = { member -> viewModel.resetMemberPassword(member.id) },
+                                isSaving = controls.isSaving,
+                                externalSaveError = controls.lastSaveError
                             )
 
                             SettingsSubPage.ONLINE_PAYMENT -> OnlinePaymentScreen(
@@ -1192,7 +1368,9 @@ fun HisabMainApp(
                                 onToggleAccountEnabled = viewModel::togglePaymentAccountEnabled,
                                 onUpdateAccount = viewModel::updatePaymentAccount,
                                 onRecordPaymentTransaction = viewModel::recordOnlinePaymentTransaction,
-                                onShowMessage = viewModel::showMessage
+                                onShowMessage = viewModel::showMessage,
+                                isSaving = controls.isSaving,
+                                externalSaveError = controls.lastSaveError
                             )
 
                             SettingsSubPage.MEMBER_TAKA_JOMA -> MemberTakaJomaScreen(
@@ -1200,7 +1378,9 @@ fun HisabMainApp(
                                 adminMembers = members,
                                 isAdminMode = true,
                                 onSubmit = viewModel::submitMemberTakaJoma,
-                                onDeleteSubmission = viewModel::deleteMemberTakaJoma
+                                onDeleteSubmission = viewModel::deleteMemberTakaJoma,
+                                isSaving = controls.isSaving,
+                                externalSaveError = controls.lastSaveError
                             )
 
                             SettingsSubPage.SALES_UPLOAD -> SalesUploadScreen(
@@ -1212,7 +1392,9 @@ fun HisabMainApp(
                                 onSaveSingleRecord = viewModel::saveMonthlySalesRecord,
                                 onDeleteRecord = viewModel::deleteMonthlySalesRecord,
                                 onClearMonth = viewModel::clearMonthlySales,
-                                onShowMessage = viewModel::showMessage
+                                onShowMessage = viewModel::showMessage,
+                                isSaving = controls.isSaving,
+                                externalSaveError = controls.lastSaveError
                             )
 
                             SettingsSubPage.AI_CALL_CENTER -> AiCallCenterScreen(
@@ -1255,7 +1437,8 @@ fun HisabMainApp(
             editingTransaction = editingTransaction,
             initialType = modalInitialType,
             isSaving = controls.isSaving,
-            onDismiss = { showModal = false },
+            externalSaveError = controls.lastSaveError,
+            onDismiss = { if (!controls.isSaving) showModal = false },
             onSave = { editingId, type, amount, category, note, date, account ->
                 viewModel.saveTransaction(editingId, type, amount, category, note, date, account) { ok ->
                     if (ok) showModal = false
@@ -1287,7 +1470,9 @@ fun HisabMainApp(
     if (showQuickAddMemberSheet) {
         MemberEditorModalSheet(
             editingMember = null,
-            onDismiss = { showQuickAddMemberSheet = false },
+            isSaving = controls.isSaving,
+            externalSaveError = controls.lastSaveError,
+            onDismiss = { if (!controls.isSaving) showQuickAddMemberSheet = false },
             onSave = { editingId, code, name, designation, area, phone, depot, isActive, email, address, joiningDate ->
                 viewModel.saveMember(
                     editingId = editingId,
@@ -1431,15 +1616,15 @@ fun HisabMainApp(
                     Text("Link Drive File")
                 }
             },
-            dismissButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = { showDriveBlockedDialog = false },
-                    modifier = Modifier.testTag("drive_403_dismiss_button")
-                ) {
-                    Text("Close")
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { showDriveBlockedDialog = false },
+                        modifier = Modifier.testTag("drive_403_dismiss_button")
+                    ) {
+                        Text("Close")
+                    }
                 }
-            }
-        )
+            )
     }
 }
 
@@ -1568,7 +1753,6 @@ private fun HisabTopAppBar(
     selectedReportCategory: ReportCategory,
     isReportDetailOpen: Boolean,
     settingsSubPage: SettingsSubPage,
-    dockedEdgeToEdge: Boolean = false,
     onBackFromSubPage: () -> Unit,
     onBackFromReportDetail: () -> Unit,
     onOpenMemberList: () -> Unit,
@@ -1592,7 +1776,7 @@ private fun HisabTopAppBar(
         else -> stringResource(R.string.app_name)
     }
 
-    GlassTopBarContainer(dockedEdgeToEdge = dockedEdgeToEdge) {
+    GlassTopBarContainer {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1700,4 +1884,116 @@ private fun tabIcon(tab: HisabTab, selected: Boolean): ImageVector = when (tab) 
     HisabTab.REPORTS -> if (selected) Icons.Filled.BarChart else Icons.Outlined.BarChart
     HisabTab.ACCOUNTS -> if (selected) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance
     HisabTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+}
+
+@Composable
+private fun ReportNavbarPopupMenu(
+    selectedCategory: ReportCategory,
+    isReportsActive: Boolean,
+    onDismiss: () -> Unit,
+    onSelectCategory: (ReportCategory) -> Unit
+) {
+    val density = LocalDensity.current
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val marginPx = with(density) { 10.dp.roundToPx() }
+    val positionProvider = remember(gapPx, marginPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val fitsAboveAnchor = anchorBounds.top >= popupContentSize.height + gapPx + marginPx
+                if (fitsAboveAnchor) {
+                    val centeredX = anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
+                    val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                    val x = centeredX.coerceIn(marginPx, maxX)
+                    val y = anchorBounds.top - popupContentSize.height - gapPx
+                    return IntOffset(x, y)
+                }
+                val rightX = (anchorBounds.right + gapPx)
+                    .coerceIn(marginPx, (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx))
+                val centeredY = (anchorBounds.top + (anchorBounds.height - popupContentSize.height) / 2)
+                    .coerceIn(marginPx, (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx))
+                return IntOffset(rightX, centeredY)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true)
+    ) {
+        Box(
+            modifier = Modifier
+                .glossyMetallicSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    accentColor = NeonCyan,
+                    secondaryGlow = NeonBlue,
+                    borderWidth = 1.4.dp,
+                    isHero = true
+                )
+                .testTag("reports_nav_popup_menu")
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .padding(vertical = 4.dp)
+            ) {
+                ReportCategory.entries.forEachIndexed { index, category ->
+                    val isSelected = isReportsActive && selectedCategory == category
+                    val glowColor = reportCategoryGlowColor(category)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .background(
+                                if (isSelected) NeonCyan.copy(alpha = 0.14f) else Color.Transparent
+                            )
+                            .clickable { onSelectCategory(category) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("nav_report_popup_${category.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlossyNeonIconOrb(
+                            icon = reportCategoryIcon(category),
+                            contentDescription = null,
+                            glowColor = glowColor,
+                            iconTint = Color.White,
+                            size = 24.dp,
+                            iconSize = 13.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = category.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (isSelected) NeonCyan else GlassTextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.weight(1f, fill = true)
+                        )
+                        if (isSelected) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Selected",
+                                tint = NeonCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                    if (index < ReportCategory.entries.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.6.dp,
+                            color = GlassTextSecondary.copy(alpha = 0.16f),
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

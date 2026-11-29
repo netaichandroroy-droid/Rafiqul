@@ -31,9 +31,8 @@ import com.example.model.HisabTransaction
 import com.example.model.MemberTakaJoma
 import com.example.model.TxType
 import com.example.ui.components.AdminMemberTakaJomaTableCard
-import com.example.ui.components.CleanHomeMetricTile
-import com.example.ui.components.UnifiedPageCardSurface
-import com.example.ui.components.UnifiedPageSectionDivider
+import com.example.ui.components.GlassCardSurface
+import com.example.ui.components.GlossyInnerMetricTile
 import com.example.ui.theme.ExpenseCrimson
 import com.example.ui.theme.ExpenseCrimsonDark
 import com.example.ui.theme.IncomeEmeraldDark
@@ -62,31 +61,52 @@ fun TransactionsScreen(
     }
     val monthNetBalance = monthIncome - monthExpense
 
-    UnifiedPageCardSurface(modifier = modifier) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item {
+            GlassCardSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("transactions_monthly_summary_card"),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .testTag("transactions_monthly_summary_card")
+                        .padding(horizontal = 12.dp)
                 ) {
-                    Text(
-                        text = "This Month's Summary",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "This Month's Summary",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "${BanglaFormatters.formatBanglaMonth(currentMonth)} • ${monthTransactions.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(7.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -124,11 +144,13 @@ fun TransactionsScreen(
                         )
                     }
                 }
-            }
 
-            item { UnifiedPageSectionDivider() }
+                HorizontalDivider(
+                    thickness = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
 
-            item {
                 AdminMemberTakaJomaTableCard(
                     submissions = memberTakaJomaList,
                     onDeleteSubmission = onDeleteMemberTakaJoma,
@@ -150,12 +172,12 @@ private fun MonthlySummaryMetricBox(
     contentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    CleanHomeMetricTile(
+    GlossyInnerMetricTile(
         modifier = modifier,
         accentColor = accentColor,
         shape = RoundedCornerShape(12.dp)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,

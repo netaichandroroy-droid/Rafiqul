@@ -62,15 +62,13 @@ import com.example.model.PaymentChannel
 import com.example.model.TxType
 import com.example.ui.components.GlossyFormSectionHeader
 import com.example.ui.components.GlossyNeonIconOrb
-import com.example.ui.components.UnifiedPageCardSurface
-import com.example.ui.components.UnifiedPageSectionDivider
+import com.example.ui.components.SectionPanelCard
 import com.example.ui.components.hisab3DButtonSurface
 import com.example.ui.components.hisab3DFieldDepth
 import com.example.ui.components.hisabFilterChipBorder
 import com.example.ui.components.hisabFilterChipColors
 import com.example.ui.components.hisabFormFieldColors
 import com.example.ui.theme.BrandHeroStart
-import com.example.ui.theme.CardBorderSolid
 import com.example.ui.theme.CardSurfaceSolid
 import com.example.ui.theme.ExpenseCrimson
 import com.example.ui.theme.GlassTextPrimary
@@ -91,9 +89,12 @@ fun OnlinePaymentScreen(
     onRecordPaymentTransaction: (PaymentChannel, TxType, Double, String, (Boolean) -> Unit) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
-    isAdminEditable: Boolean = true
+    isAdminEditable: Boolean = true,
+    isSaving: Boolean = false,
+    externalSaveError: String? = null
 ) {
     val context = LocalContext.current
+    val latestExternalSaveError by androidx.compose.runtime.rememberUpdatedState(externalSaveError)
     val activeBg = IncomeSurface
     val activeFg = IncomeEmerald
 
@@ -112,57 +113,56 @@ fun OnlinePaymentScreen(
         }
     }
 
-    UnifiedPageCardSurface(modifier = modifier) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (isAdminEditable) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (isAdminEditable) {
+            item {
+                SectionPanelCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    accentColor = NeonCyan,
+                    secondaryGlow = NeonBlue
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            GlossyNeonIconOrb(
-                                icon = Icons.Outlined.Payments,
-                                contentDescription = null,
-                                glowColor = NeonCyan,
-                                size = 44.dp,
-                                iconSize = 22.dp
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = "Online Payment",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = GlassTextPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = config.isOnlinePaymentEnabled,
-                                onCheckedChange = onToggleMasterEnabled,
-                                modifier = Modifier.testTag("online_payment_master_switch")
-                            )
-                        }
+                        GlossyNeonIconOrb(
+                            icon = Icons.Outlined.Payments,
+                            contentDescription = null,
+                            glowColor = NeonCyan,
+                            size = 44.dp,
+                            iconSize = 22.dp
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Online Payment",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = GlassTextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = config.isOnlinePaymentEnabled,
+                            onCheckedChange = onToggleMasterEnabled,
+                            modifier = Modifier.testTag("online_payment_master_switch")
+                        )
                     }
-                    UnifiedPageSectionDivider(modifier = Modifier.padding(vertical = 14.dp))
                 }
             }
+        }
 
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                ) {
-                    Text(
-                        text = "Payment Methods",
+        item {
+            SectionPanelCard(
+                modifier = Modifier.fillMaxWidth(),
+                accentColor = NeonEmerald,
+                secondaryGlow = NeonCyan
+            ) {
+                Text(
+                    text = "Payment Methods",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = GlassTextPrimary
@@ -284,8 +284,8 @@ fun OnlinePaymentScreen(
 
                     if (index < displayedAccounts.lastIndex) {
                         HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = CardBorderSolid.copy(alpha = 0.35f)
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
                         )
                     }
                 }
@@ -294,15 +294,15 @@ fun OnlinePaymentScreen(
 
         if (config.isOnlinePaymentEnabled) {
             item {
-                UnifiedPageSectionDivider(modifier = Modifier.padding(vertical = 14.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
+                SectionPanelCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    accentColor = NeonPurple,
+                    secondaryGlow = NeonCyan
                 ) {
                     GlossyFormSectionHeader(
                         icon = Icons.Outlined.Payments,
                         title = "Record Online Payment",
+                        subtitle = "${selectedChannel.title} • ${if (paymentTxType == TxType.INCOME) "Receive" else "Send"}",
                         glowColor = if (paymentTxType == TxType.INCOME) NeonEmerald else NeonPurple
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -415,9 +415,14 @@ fun OnlinePaymentScreen(
                                 if (ok) {
                                     paymentAmount = ""
                                     paymentNote = ""
+                                    formError = null
+                                } else {
+                                    formError = latestExternalSaveError?.takeIf { it.isNotBlank() }
+                                        ?: "Could not save transaction. Please try again."
                                 }
                             }
                         },
+                        enabled = !isSaving,
                         shape = RoundedCornerShape(14.dp),
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                             containerColor = BrandHeroStart,
@@ -429,13 +434,15 @@ fun OnlinePaymentScreen(
                             .hisab3DButtonSurface(accentColor = BrandHeroStart, cornerRadius = 14.dp)
                             .testTag("record_online_payment_button")
                     ) {
-                        Text("Save Transaction", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isSaving) "Saving..." else "Save Transaction",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
     }
-}
 
     editingAccount?.let { account ->
         EditPaymentAccountDialog(

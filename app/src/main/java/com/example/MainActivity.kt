@@ -37,6 +37,7 @@ import com.example.auth.AppLockCredentialStore
 import com.example.auth.AppSession
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
+import com.example.auth.handleLegacyGoogleSignInResult
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOutFromGoogleCloud
@@ -59,7 +60,6 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 class MainActivity : ComponentActivity() {
-
     private var deepLinkLoginId by mutableStateOf("")
     private var openAiCallCenterSignal by mutableStateOf(0)
     private var autoStartMondayCallsSignal by mutableStateOf(0)
@@ -125,10 +125,9 @@ fun AppContent(
     }
     val credentialStore = remember(context) { AppLockCredentialStore(context) }
     val memberStore = remember(context) { MemberStore(context) }
-    val firebaseAuth = remember { safeFirebaseAuth() }
+    val firebaseAuth = remember(context) { safeFirebaseAuth(context) }
     val appUpdateController = remember(context) { AppAutoUpdateController(context) }
     val appUpdateState by appUpdateController.state.collectAsStateWithLifecycle()
-
     val appUpdateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
@@ -246,6 +245,40 @@ fun AppContent(
         }
     }
 
+    val legacyGoogleSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        handleLegacyGoogleSignInResult(
+            context = context,
+            data = result.data,
+            resultCode = result.resultCode,
+            scope = scope,
+            onAuthSuccess = {
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
+                isSigningIn = false
+                authError = null
+            },
+            onAuthError = { msg ->
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
+                isSigningIn = false
+                authError = msg
+            },
+            onAuthCancelled = {
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
+                isSigningIn = false
+            }
+        )
+    }
+
+    val launchLegacySignIn: (Intent) -> Unit = { signInIntent ->
+        runCatching {
+            legacyGoogleSignInLauncher.launch(signInIntent)
+        }.onFailure { err ->
+            isSigningIn = false
+            authError = err.localizedMessage ?: "Could not open Google Sign-In."
+        }
+    }
+
     val handleCloudSignIn: () -> Unit = {
         isSigningIn = true
         authError = null
@@ -253,7 +286,7 @@ fun AppContent(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = {
-                currentUser = runCatching { safeFirebaseAuth()?.currentUser }.getOrNull()
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
                 isSigningIn = false
                 authError = null
             },
@@ -264,7 +297,8 @@ fun AppContent(
             scope = scope,
             onAuthCancelled = {
                 isSigningIn = false
-            }
+            },
+            onLaunchLegacyFallback = launchLegacySignIn
         )
     }
 
@@ -278,20 +312,21 @@ fun AppContent(
                 cloudSyncRepository?.stopAutoSync()
             },
             onAuthSuccess = {
-                currentUser = runCatching { safeFirebaseAuth()?.currentUser }.getOrNull()
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
                 isSigningIn = false
                 authError = null
             },
             onAuthError = { msg ->
-                currentUser = runCatching { safeFirebaseAuth()?.currentUser }.getOrNull()
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
                 isSigningIn = false
                 authError = msg
             },
             scope = scope,
             onAuthCancelled = {
-                currentUser = runCatching { safeFirebaseAuth()?.currentUser }.getOrNull()
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
                 isSigningIn = false
-            }
+            },
+            onLaunchLegacyFallback = launchLegacySignIn
         )
     }
 
@@ -304,7 +339,7 @@ fun AppContent(
                 cloudSyncRepository?.stopAutoSync()
             },
             onSignOutComplete = {
-                currentUser = runCatching { safeFirebaseAuth()?.currentUser }.getOrNull()
+                currentUser = runCatching { safeFirebaseAuth(context)?.currentUser }.getOrNull()
                 authError = null
             }
         )
@@ -326,11 +361,9 @@ fun AppContent(
                                     activeSession = AppSession.MemberUser(memberResult.member.id)
                                     null
                                 }
-
                                 is MemberLoginResult.Inactive -> {
                                     "Your member account is inactive. Please contact the admin."
                                 }
-
                                 MemberLoginResult.WrongPassword,
                                 MemberLoginResult.NotFound -> {
                                     "Invalid Login ID or password."
@@ -340,10 +373,9 @@ fun AppContent(
                     }
                 )
             }
-
             AppSession.Admin -> {
                 val adminSyncOwnerKey = uid.ifBlank { "local" }
-                key(adminSyncOwnerKey) {
+                key("admin") {
                     HisabMainApp(
                         credentialStore = credentialStore,
                         onAppLogout = {
@@ -367,7 +399,6 @@ fun AppContent(
                     )
                 }
             }
-
             is AppSession.MemberUser -> {
                 val member = remember(session.memberId, remoteSyncTick) {
                     memberStore.findById(session.memberId)?.takeIf { it.isActive }
@@ -379,7 +410,7 @@ fun AppContent(
                     }
                 } else {
                     val memberSyncOwnerKey = uid.ifBlank { "local" }
-                    key("${session.memberId}_$memberSyncOwnerKey") {
+                    key("member_${session.memberId}") {
                         MemberMainApp(
                             initialMember = member,
                             credentialStore = credentialStore,

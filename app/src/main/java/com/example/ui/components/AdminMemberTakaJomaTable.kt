@@ -169,21 +169,18 @@ fun AdminMemberTakaJomaTableCard(
     }
     val statusColW = if (onApproveSubmission != null) 104.dp else 80.dp
 
-    val sectionPad = if (embeddedInOuterCard) 14.dp else 12.dp
-    val tableBorderColor = if (embeddedInOuterCard) borderColor.copy(alpha = 0.55f) else borderColor
-
     val tableContent: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = sectionPad),
+                    .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = if (pendingOnlyMode) {
-                        "Pending Deposits (Approval)"
+                        "Pending Deposits"
                     } else {
                         "Member Deposits"
                     },
@@ -208,40 +205,38 @@ fun AdminMemberTakaJomaTableCard(
                 }
             }
 
-            if (!embeddedInOuterCard) {
-                Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(3.dp))
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(pillsScrollState)
-                        .padding(horizontal = sectionPad),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(pillsScrollState)
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = IncomeSurface
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = IncomeSurface
-                    ) {
-                        Text(
-                            text = "Approved: ${BanglaFormatters.formatBdt(approvedAmount)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = IncomeEmerald,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (pendingEntries.isNotEmpty()) NagadSurface else MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "Pending: ${pendingEntries.size} (${BanglaFormatters.formatBdt(pendingAmount)})",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (pendingEntries.isNotEmpty()) NagadAccent else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
+                    Text(
+                        text = "Approved: ${BanglaFormatters.formatBdt(approvedAmount)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = IncomeEmerald,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (pendingEntries.isNotEmpty()) NagadSurface else MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "Pending: ${pendingEntries.size} (${BanglaFormatters.formatBdt(pendingAmount)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (pendingEntries.isNotEmpty()) NagadAccent else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
                 }
             }
 
@@ -292,7 +287,7 @@ fun AdminMemberTakaJomaTableCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = sectionPad, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -300,14 +295,14 @@ fun AdminMemberTakaJomaTableCard(
                         imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
-                            pendingOnlyMode -> "No pending deposits awaiting approval."
-                            submissions.isEmpty() -> "Member deposit submissions will appear in this table."
-                            else -> "No deposit entries match this filter."
+                            pendingOnlyMode -> "No pending deposits"
+                            submissions.isEmpty() -> "No deposit entries"
+                            else -> "No matching entries"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -317,7 +312,7 @@ fun AdminMemberTakaJomaTableCard(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = if (embeddedInOuterCard) 14.dp else 6.dp)
+                        .padding(horizontal = 6.dp)
                 ) {
                     val borderOverhead = 11.dp
                     val baseTotal = submitColW + slColW + codeColW + nameColW + desigColW +
@@ -333,11 +328,8 @@ fun AdminMemberTakaJomaTableCard(
                             .fillMaxWidth()
                             .horizontalScroll(scrollState)
                     ) {
-                        val tableShape = RoundedCornerShape(if (embeddedInOuterCard) 10.dp else 0.dp)
                         Column(
-                            modifier = Modifier
-                                .clip(tableShape)
-                                .border(if (embeddedInOuterCard) 0.8.dp else 1.dp, tableBorderColor, tableShape)
+                            modifier = Modifier.border(1.dp, borderColor)
                         ) {
                             // Header row matching form headers + Status
                             Row(
