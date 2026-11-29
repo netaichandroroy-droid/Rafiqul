@@ -26,7 +26,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Image
@@ -98,8 +97,8 @@ fun SalesUploadScreen(
     onShiftMonth: (Int) -> Unit,
     onUploadMonthSales: (yearMonth: String, records: List<MonthlySalesRecord>, replaceMonth: Boolean, onComplete: (Boolean) -> Unit) -> Unit,
     onSaveSingleRecord: (yearMonth: String, editingId: String?, code: String, name: String, tpSales: Double, tpPlusVat: Double, onComplete: (Boolean) -> Unit) -> Unit,
-    onDeleteRecord: (String) -> Unit,
-    onClearMonth: (String) -> Unit,
+    onDeleteRecord: (String) -> Unit = {},
+    onClearMonth: (String) -> Unit = {},
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
     isSaving: Boolean = false,
@@ -114,12 +113,10 @@ fun SalesUploadScreen(
     val totalTpSales = remember(monthRecords) { monthRecords.sumOf { it.tpSales } }
     val totalTpPlusVat = remember(monthRecords) { monthRecords.sumOf { it.tpPlusVat } }
 
-    var replaceOnUpload by remember { mutableStateOf(true) }
     var showPasteDialog by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
     var editingRecord by remember { mutableStateOf<MonthlySalesRecord?>(null) }
     var selectedActionRecord by remember { mutableStateOf<MonthlySalesRecord?>(null) }
-    var showClearMonthConfirm by remember { mutableStateOf(false) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -143,7 +140,7 @@ fun SalesUploadScreen(
                     fileName = fileName
                 )
                 parsed.onSuccess { records ->
-                    onUploadMonthSales(selectedMonth, records, replaceOnUpload) { }
+                    onUploadMonthSales(selectedMonth, records, false) { }
                 }.onFailure { err ->
                     onShowMessage(err.localizedMessage ?: "Could not parse file")
                 }
@@ -326,32 +323,9 @@ fun SalesUploadScreen(
                 GlossyFormSectionHeader(
                     icon = Icons.Outlined.FileUpload,
                     title = "File Upload & Entry",
-                    subtitle = if (replaceOnUpload) "Mode: Replace Month" else "Mode: Append Records",
+                    subtitle = "Append & save records safely",
                     glowColor = NeonGold
                 )
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = replaceOnUpload,
-                        onClick = { replaceOnUpload = true },
-                        label = { Text("Replace Month") },
-                        modifier = Modifier.weight(1f),
-                        colors = hisabFilterChipColors(accentColor = NeonGold),
-                        border = hisabFilterChipBorder(selected = replaceOnUpload, accentColor = NeonGold)
-                    )
-                    FilterChip(
-                        selected = !replaceOnUpload,
-                        onClick = { replaceOnUpload = false },
-                        label = { Text("Append") },
-                        modifier = Modifier.weight(1f),
-                        colors = hisabFilterChipColors(accentColor = NeonEmerald),
-                        border = hisabFilterChipBorder(selected = !replaceOnUpload, accentColor = NeonEmerald)
-                    )
-                }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -482,21 +456,6 @@ fun SalesUploadScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Download PNG")
                         }
-                        TextButton(
-                            onClick = { showClearMonthConfirm = true },
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier.testTag("sales_clear_month_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text("Clear Month")
-                        }
                     }
                 }
             }
@@ -520,7 +479,7 @@ fun SalesUploadScreen(
             externalSaveError = externalSaveError,
             onDismiss = { if (!isSaving) showPasteDialog = false },
             onImport = { parsedRecords, onFailure ->
-                onUploadMonthSales(selectedMonth, parsedRecords, replaceOnUpload) { ok ->
+                onUploadMonthSales(selectedMonth, parsedRecords, false) { ok ->
                     if (ok) showPasteDialog = false else onFailure()
                 }
             }
@@ -591,52 +550,8 @@ fun SalesUploadScreen(
                 }
             },
             dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            onDeleteRecord(record.id)
-                            selectedActionRecord = null
-                        },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = ExpenseCrimson
-                        )
-                    ) {
-                        Text("Delete")
-                    }
-                    TextButton(onClick = { selectedActionRecord = null }) {
-                        Text("Close")
-                    }
-                }
-            }
-        )
-    }
-
-    if (showClearMonthConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearMonthConfirm = false },
-            containerColor = CardSurfaceSolid,
-            titleContentColor = GlassTextPrimary,
-            textContentColor = GlassTextSecondary,
-            title = { Text("Clear All Sales for This Month?") },
-            text = {
-                Text("${monthRecords.size} sales record(s) for ${BanglaFormatters.formatBanglaMonth(selectedMonth)} will be deleted.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onClearMonth(selectedMonth)
-                        showClearMonthConfirm = false
-                    },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = ExpenseCrimson
-                    )
-                ) {
-                    Text("Clear")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearMonthConfirm = false }) {
-                    Text("Cancel")
+                TextButton(onClick = { selectedActionRecord = null }) {
+                    Text("Close")
                 }
             }
         )

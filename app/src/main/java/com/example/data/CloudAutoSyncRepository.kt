@@ -239,9 +239,13 @@ class CloudAutoSyncRepository(
         if (auth.currentUser?.uid != uid) return
         if (!isFlushingPending.compareAndSet(false, true)) return
         try {
-            // Transactions
+            // Transactions (only synthetic taka_joma_ status reversal mirrors may be deleted)
             syncPrefs.getPendingDeletes(COL_TRANSACTIONS).forEach { id ->
-                deleteTransaction(id)
+                if (id.startsWith(com.example.ui.LocalHisabViewModel.TAKA_JOMA_TX_PREFIX)) {
+                    deleteTransaction(id)
+                } else {
+                    syncPrefs.clearPendingDelete(COL_TRANSACTIONS, id)
+                }
             }
             val localTxById = localTxStore.loadAll().associateBy { sanitizeId(it.id) }
             syncPrefs.getPendingUpserts(COL_TRANSACTIONS).forEach { id ->
@@ -253,9 +257,9 @@ class CloudAutoSyncRepository(
                 }
             }
 
-            // Members
+            // Members (never delete)
             syncPrefs.getPendingDeletes(COL_MEMBERS).forEach { id ->
-                deleteMember(id)
+                syncPrefs.clearPendingDelete(COL_MEMBERS, id)
             }
             val localMembersById = memberStore.loadAll().associateBy { sanitizeId(it.id) }
             syncPrefs.getPendingUpserts(COL_MEMBERS).forEach { id ->
@@ -267,9 +271,9 @@ class CloudAutoSyncRepository(
                 }
             }
 
-            // Taka Joma
+            // Taka Joma (never delete)
             syncPrefs.getPendingDeletes(COL_TAKA_JOMA).forEach { id ->
-                deleteTakaJoma(id)
+                syncPrefs.clearPendingDelete(COL_TAKA_JOMA, id)
             }
             val localTakaById = takaJomaStore.loadAll().associateBy { sanitizeId(it.id) }
             syncPrefs.getPendingUpserts(COL_TAKA_JOMA).forEach { id ->
@@ -281,9 +285,9 @@ class CloudAutoSyncRepository(
                 }
             }
 
-            // Monthly Sales
+            // Monthly Sales (never delete)
             syncPrefs.getPendingDeletes(COL_MONTHLY_SALES).forEach { id ->
-                deleteMonthlySales(id)
+                syncPrefs.clearPendingDelete(COL_MONTHLY_SALES, id)
             }
             val localSalesById = monthlySalesStore.loadAll().associateBy { sanitizeId(it.id) }
             syncPrefs.getPendingUpserts(COL_MONTHLY_SALES).forEach { id ->
@@ -317,11 +321,17 @@ class CloudAutoSyncRepository(
     private suspend fun pushMissingLocalRecords(uid: String, overwriteExisting: Boolean) {
         val userDoc = db.collection("users").document(uid)
 
-        // Apply any queued deletes first so local removals stay deleted
-        syncPrefs.getPendingDeletes(COL_TRANSACTIONS).forEach { deleteTransaction(it) }
-        syncPrefs.getPendingDeletes(COL_MEMBERS).forEach { deleteMember(it) }
-        syncPrefs.getPendingDeletes(COL_TAKA_JOMA).forEach { deleteTakaJoma(it) }
-        syncPrefs.getPendingDeletes(COL_MONTHLY_SALES).forEach { deleteMonthlySales(it) }
+        // Only allow synthetic taka_joma_ ledger mirror reversals; never delete saved entries
+        syncPrefs.getPendingDeletes(COL_TRANSACTIONS).forEach { id ->
+            if (id.startsWith(com.example.ui.LocalHisabViewModel.TAKA_JOMA_TX_PREFIX)) {
+                deleteTransaction(id)
+            } else {
+                syncPrefs.clearPendingDelete(COL_TRANSACTIONS, id)
+            }
+        }
+        syncPrefs.getPendingDeletes(COL_MEMBERS).forEach { syncPrefs.clearPendingDelete(COL_MEMBERS, it) }
+        syncPrefs.getPendingDeletes(COL_TAKA_JOMA).forEach { syncPrefs.clearPendingDelete(COL_TAKA_JOMA, it) }
+        syncPrefs.getPendingDeletes(COL_MONTHLY_SALES).forEach { syncPrefs.clearPendingDelete(COL_MONTHLY_SALES, it) }
 
         val pendingTxUpserts = syncPrefs.getPendingUpserts(COL_TRANSACTIONS)
         val pendingMemberUpserts = syncPrefs.getPendingUpserts(COL_MEMBERS)
@@ -458,7 +468,9 @@ class CloudAutoSyncRepository(
                         val remote = snapshot.documents.mapNotNull { doc ->
                             knownDocIds.add("$COL_TRANSACTIONS/${doc.id}")
                             remoteIds.add(doc.id)
-                            if (doc.id in pendingDeletes) null else doc.toHisabTransactionOrNull()
+                            val isPendingMirrorDelete = doc.id in pendingDeletes &&
+                                doc.id.startsWith(com.example.ui.LocalHisabViewModel.TAKA_JOMA_TX_PREFIX)
+                            if (isPendingMirrorDelete) null else doc.toHisabTransactionOrNull()
                         }
                         mergeRemoteAndLocal(
                             remote = remote,
@@ -468,6 +480,9 @@ class CloudAutoSyncRepository(
                             pendingDeletes = pendingDeletes,
                             confirmedServerIds = confirmedIds,
                             isFromCache = isFromCache,
+                            allowRemoteDeleteForId = {
+                                it.startsWith(com.example.ui.LocalHisabViewModel.TAKA_JOMA_TX_PREFIX)
+                            },
                             onDiscoveredUnsyncedLocalId = { newlyQueuedIds.add(it) }
                         ).sortedWith(
                             compareByDescending<HisabTransaction> { it.date }
@@ -512,7 +527,7 @@ class CloudAutoSyncRepository(
                         val remote = snapshot.documents.mapNotNull { doc ->
                             knownDocIds.add("$COL_MEMBERS/${doc.id}")
                             remoteIds.add(doc.id)
-                            if (doc.id in pendingDeletes) null else doc.toMemberOrNull(existingPhotos[doc.id].orEmpty())
+                            doc.toMemberOrNull(existingPhotos[doc.id].orEmpty())
                         }
                         mergeRemoteAndLocal(
                             remote = remote,
@@ -563,7 +578,7 @@ class CloudAutoSyncRepository(
                         val remote = snapshot.documents.mapNotNull { doc ->
                             knownDocIds.add("$COL_TAKA_JOMA/${doc.id}")
                             remoteIds.add(doc.id)
-                            if (doc.id in pendingDeletes) null else doc.toMemberTakaJomaOrNull(existingPhotos[doc.id].orEmpty())
+                            doc.toMemberTakaJomaOrNull(existingPhotos[doc.id].orEmpty())
                         }
                         mergeRemoteAndLocal(
                             remote = remote,
@@ -613,7 +628,7 @@ class CloudAutoSyncRepository(
                         val remote = snapshot.documents.mapNotNull { doc ->
                             knownDocIds.add("$COL_MONTHLY_SALES/${doc.id}")
                             remoteIds.add(doc.id)
-                            if (doc.id in pendingDeletes) null else doc.toMonthlySalesOrNull()
+                            doc.toMonthlySalesOrNull()
                         }
                         mergeRemoteAndLocal(
                             remote = remote,
@@ -824,6 +839,11 @@ class CloudAutoSyncRepository(
 
     suspend fun deleteTransaction(transactionId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val docId = sanitizeId(transactionId)
+        if (!docId.startsWith(com.example.ui.LocalHisabViewModel.TAKA_JOMA_TX_PREFIX)) {
+            return@withContext Result.failure(
+                IllegalStateException("Saved Admin and Member entries cannot be deleted from cloud.")
+            )
+        }
         deleteDoc(COL_TRANSACTIONS, docId)
     }
 
@@ -864,7 +884,7 @@ class CloudAutoSyncRepository(
     }
 
     suspend fun deleteMember(memberId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        deleteDoc(COL_MEMBERS, sanitizeId(memberId))
+        Result.failure(IllegalStateException("Saved members cannot be deleted from cloud."))
     }
 
     suspend fun upsertTakaJoma(entry: MemberTakaJoma): Result<Unit> = withContext(Dispatchers.IO) {
@@ -904,7 +924,7 @@ class CloudAutoSyncRepository(
     }
 
     suspend fun deleteTakaJoma(submissionId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        deleteDoc(COL_TAKA_JOMA, sanitizeId(submissionId))
+        Result.failure(IllegalStateException("Submitted deposit data cannot be deleted from cloud."))
     }
 
     suspend fun upsertMonthlySales(record: MonthlySalesRecord): Result<Unit> = withContext(Dispatchers.IO) {
@@ -936,7 +956,7 @@ class CloudAutoSyncRepository(
     }
 
     suspend fun deleteMonthlySales(recordId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        deleteDoc(COL_MONTHLY_SALES, sanitizeId(recordId))
+        Result.failure(IllegalStateException("Saved monthly sales records cannot be deleted from cloud."))
     }
 
     suspend fun syncOnlinePaymentConfig(config: OnlinePaymentConfig): Result<Unit> = withContext(Dispatchers.IO) {
@@ -1302,24 +1322,26 @@ class CloudAutoSyncRepository(
             pendingDeletes: Set<String>,
             confirmedServerIds: Set<String>,
             isFromCache: Boolean,
+            allowRemoteDeleteForId: (String) -> Boolean = { false },
             onDiscoveredUnsyncedLocalId: (String) -> Unit = {}
         ): List<T> {
             val byId = LinkedHashMap<String, T>(remote.size + local.size)
             remote.forEach { item ->
                 val key = idSelector(item)
-                if (key !in pendingDeletes) {
+                if (!(key in pendingDeletes && allowRemoteDeleteForId(key))) {
                     byId[key] = item
                 }
             }
             local.forEach { localItem ->
                 val key = idSelector(localItem)
-                if (key in pendingDeletes) return@forEach
+                val canDeleteThisEntry = allowRemoteDeleteForId(key)
+                if (key in pendingDeletes && canDeleteThisEntry) return@forEach
                 when {
                     key in pendingUpserts -> {
                         byId[key] = localItem
                     }
-                    key !in byId && (isFromCache || key !in confirmedServerIds) -> {
-                        // Preserve any local-only Admin/Member entry not yet present on the server
+                    key !in byId && (!canDeleteThisEntry || isFromCache || key !in confirmedServerIds) -> {
+                        // Preserve all Admin Entries & Member Submit Data locally and re-queue for upload if missing on server
                         byId[key] = localItem
                         onDiscoveredUnsyncedLocalId(key)
                     }

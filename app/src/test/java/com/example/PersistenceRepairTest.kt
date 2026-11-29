@@ -344,18 +344,86 @@ class PersistenceRepairTest {
         assertEquals(1, restartedVm.monthlySales.value.size)
         assertTrue(syncPrefs.getPendingMutationCount() > 0)
 
-        // 6. Deleting a transaction persists deletion and queues pending delete
+        // 6. Attempting to delete Admin/Member entries, deposits, sales, or members leaves all saved intact
         restartedVm.deleteTransaction(bkashTx)
-        assertEquals(2, restartedVm.transactions.value.size)
+        restartedVm.deleteMemberTakaJoma(restartedVm.takaJomaList.value.single())
+        restartedVm.deleteMonthlySalesRecord(restartedVm.monthlySales.value.single().id)
+        restartedVm.clearMonthlySales("2026-11")
+        restartedVm.deleteMember(restartedVm.members.value.single())
+
+        assertEquals(3, restartedVm.transactions.value.size)
+        assertEquals(1, restartedVm.takaJomaList.value.size)
+        assertEquals(1, restartedVm.monthlySales.value.size)
+        assertEquals(1, restartedVm.members.value.size)
         assertTrue(
             CloudSyncPrefsStore(context)
                 .getPendingDeletes(CloudAutoSyncRepository.COL_TRANSACTIONS)
-                .contains(CloudAutoSyncRepository.sanitizeId(bkashTx.id))
+                .isEmpty()
         )
+        assertTrue(
+            CloudSyncPrefsStore(context)
+                .getPendingDeletes(CloudAutoSyncRepository.COL_TAKA_JOMA)
+                .isEmpty()
+        )
+
+        // 7. Uploading additional sales for the same month preserves prior sales entries even if replaceMonth=true
+        var secondUploadOk = false
+        restartedVm.uploadMonthlySales(
+            yearMonth = "2026-11",
+            records = listOf(
+                MonthlySalesRecord(
+                    id = "s_2",
+                    yearMonth = "2026-11",
+                    code = "M-102",
+                    name = "Second Member",
+                    tpSales = 4000.0,
+                    tpPlusVat = 4600.0
+                )
+            ),
+            replaceMonth = true
+        ) { secondUploadOk = it }
+        assertTrue(secondUploadOk)
+        assertEquals(2, restartedVm.monthlySales.value.size)
+        assertTrue(restartedVm.monthlySales.value.any { it.id == "s_1" })
+        assertTrue(restartedVm.monthlySales.value.any { it.id == "s_2" })
+
+        // 8. Full restore even with mergeWithExistingLocal=false preserves all existing local Admin & Member entries
+        val incomingBackupJson = com.example.data.BackupExporter.buildFullAppBackupJson(
+            transactions = listOf(
+                HisabTransaction(
+                    id = "restored_tx_99",
+                    userId = LocalTransactionStore.LOCAL_USER_ID,
+                    type = TxType.INCOME.wireValue,
+                    amount = 777.0,
+                    category = "Deposit",
+                    note = "Backup Restore Entry",
+                    date = "2026-11-28",
+                    account = AccountType.CASH.wireValue
+                )
+            ),
+            members = emptyList(),
+            memberTakaJoma = emptyList(),
+            monthlySales = emptyList(),
+            onlinePaymentConfig = com.example.model.OnlinePaymentConfig(),
+            memberAppDownloadUrl = ""
+        )
+        assertTrue(
+            restartedVm.restoreFromJson(
+                jsonText = incomingBackupJson,
+                triggerAutoBackup = false,
+                mergeWithExistingLocal = false
+            )
+        )
+        assertEquals(4, restartedVm.transactions.value.size)
+        assertTrue(restartedVm.transactions.value.any { it.id == "restored_tx_99" })
+        assertTrue(restartedVm.transactions.value.any { it.id == bkashTx.id })
+        assertEquals(1, restartedVm.takaJomaList.value.size)
+        assertEquals(2, restartedVm.monthlySales.value.size)
+        assertEquals(1, restartedVm.members.value.size)
     }
 
     @Test
-    fun mergeRemoteAndLocal_preservesUnsyncedLocalEntriesAndRespectsPendingDeletes() {
+    fun mergeRemoteAndLocal_neverDeletesAdminOrMemberEntriesEvenWhenMissingRemotely() {
         val localOnly = HisabTransaction(
             id = "local_unsynced",
             userId = LocalTransactionStore.LOCAL_USER_ID,
@@ -363,8 +431,8 @@ class PersistenceRepairTest {
             amount = 500.0,
             date = "2026-11-28"
         )
-        val pendingDeleteRemote = HisabTransaction(
-            id = "deleted_locally",
+        val protectedLocalEntry = HisabTransaction(
+            id = "protected_admin_entry",
             userId = LocalTransactionStore.LOCAL_USER_ID,
             type = TxType.EXPENSE.wireValue,
             amount = 200.0,
@@ -377,8 +445,8 @@ class PersistenceRepairTest {
             amount = 1000.0,
             date = "2026-11-28"
         )
-        val deletedElsewhere = HisabTransaction(
-            id = "deleted_remotely",
+        val syntheticMirror = HisabTransaction(
+            id = "${LocalHisabViewModel.TAKA_JOMA_TX_PREFIX}sub_rejected",
             userId = LocalTransactionStore.LOCAL_USER_ID,
             type = TxType.INCOME.wireValue,
             amount = 300.0,
@@ -387,34 +455,35 @@ class PersistenceRepairTest {
 
         val discovered = mutableListOf<String>()
         val merged = CloudAutoSyncRepository.mergeRemoteAndLocal(
-            remote = listOf(syncedRemote, pendingDeleteRemote),
-            local = listOf(localOnly, deletedElsewhere),
+            remote = listOf(syncedRemote),
+            local = listOf(localOnly, protectedLocalEntry, syntheticMirror),
             idSelector = { CloudAutoSyncRepository.sanitizeId(it.id) },
             pendingUpserts = emptySet(),
-            pendingDeletes = setOf("deleted_locally"),
-            confirmedServerIds = setOf("synced_1", "deleted_remotely"),
+            pendingDeletes = setOf("protected_admin_entry", syntheticMirror.id),
+            confirmedServerIds = setOf("synced_1", "protected_admin_entry", syntheticMirror.id),
             isFromCache = false,
+            allowRemoteDeleteForId = { it.startsWith(LocalHisabViewModel.TAKA_JOMA_TX_PREFIX) },
             onDiscoveredUnsyncedLocalId = { discovered.add(it) }
         )
 
         val mergedIds = merged.map { it.id }.toSet()
         assertTrue(mergedIds.contains("synced_1"))
         assertTrue(mergedIds.contains("local_unsynced"))
-        assertFalse(mergedIds.contains("deleted_locally"))
-        assertFalse(mergedIds.contains("deleted_remotely"))
-        assertEquals(listOf("local_unsynced"), discovered)
+        assertTrue(mergedIds.contains("protected_admin_entry"))
+        assertFalse(mergedIds.contains(syntheticMirror.id))
+        assertEquals(listOf("local_unsynced", "protected_admin_entry"), discovered)
 
-        // When snapshot comes from offline cache, even confirmed entries shouldn't vanish locally
+        // When snapshot comes from offline cache, even synthetic mirrors shouldn't vanish locally
         val cacheMerged = CloudAutoSyncRepository.mergeRemoteAndLocal(
             remote = emptyList(),
-            local = listOf(deletedElsewhere),
+            local = listOf(protectedLocalEntry),
             idSelector = { CloudAutoSyncRepository.sanitizeId(it.id) },
             pendingUpserts = emptySet(),
             pendingDeletes = emptySet(),
-            confirmedServerIds = setOf("deleted_remotely"),
+            confirmedServerIds = setOf("protected_admin_entry"),
             isFromCache = true
         )
-        assertEquals(listOf("deleted_remotely"), cacheMerged.map { it.id })
+        assertEquals(listOf("protected_admin_entry"), cacheMerged.map { it.id })
     }
 
     @Test

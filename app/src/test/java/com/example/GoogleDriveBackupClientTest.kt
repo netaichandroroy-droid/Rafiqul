@@ -141,41 +141,47 @@ class GoogleDriveBackupClientTest {
     }
 
     @Test
-    fun `mergeRemoteAndLocal preserves unsynced local entries while honoring confirmed server deletes`() {
+    fun `mergeRemoteAndLocal preserves all Admin and Member entries while allowing synthetic mirror cleanup`() {
         val localConfirmed = HisabTransaction(id = "tx_confirmed", amount = 100.0, category = "Deposit")
         val localOffline = HisabTransaction(id = "tx_offline", amount = 250.0, category = "Deposit")
         val localPendingUpsert = HisabTransaction(id = "tx_pending", amount = 500.0, category = "Deposit")
+        val localMirror = HisabTransaction(id = "taka_joma_sub1", amount = 400.0, category = "Member Deposit")
         val remoteOnly = HisabTransaction(id = "tx_remote", amount = 300.0, category = "Deposit")
 
         val discovered = mutableListOf<String>()
         val mergedNonCache = CloudAutoSyncRepository.mergeRemoteAndLocal(
             remote = listOf(remoteOnly),
-            local = listOf(localConfirmed, localOffline, localPendingUpsert),
+            local = listOf(localConfirmed, localOffline, localPendingUpsert, localMirror),
             idSelector = { it.id },
             pendingUpserts = setOf("tx_pending"),
             pendingDeletes = emptySet(),
-            confirmedServerIds = setOf("tx_confirmed"),
+            confirmedServerIds = setOf("tx_confirmed", "taka_joma_sub1"),
             isFromCache = false,
+            allowRemoteDeleteForId = { it.startsWith("taka_joma_") },
             onDiscoveredUnsyncedLocalId = { discovered.add(it) }
         )
 
         val ids = mergedNonCache.map { it.id }.toSet()
-        // tx_remote stays; tx_offline (never confirmed) is preserved; tx_pending (pendingUpsert) stays;
-        // tx_confirmed (was on server, absent in non-cached snapshot) is removed as a genuine remote delete.
-        assertEquals(setOf("tx_remote", "tx_offline", "tx_pending"), ids)
-        assertEquals(listOf("tx_offline"), discovered)
+        // Admin/Member entries (tx_confirmed, tx_offline, tx_pending, tx_remote) stay saved;
+        // only synthetic taka_joma_ mirror removed on server is cleared.
+        assertEquals(setOf("tx_remote", "tx_confirmed", "tx_offline", "tx_pending"), ids)
+        assertEquals(listOf("tx_confirmed", "tx_offline"), discovered)
 
-        // From cache snapshot: even tx_confirmed must NOT be deleted when isFromCache = true
+        // From cache snapshot: even synthetic mirrors must NOT be deleted when isFromCache = true
         val mergedCache = CloudAutoSyncRepository.mergeRemoteAndLocal(
             remote = listOf(remoteOnly),
-            local = listOf(localConfirmed, localOffline),
+            local = listOf(localConfirmed, localOffline, localMirror),
             idSelector = { it.id },
             pendingUpserts = emptySet(),
             pendingDeletes = emptySet(),
-            confirmedServerIds = setOf("tx_confirmed"),
-            isFromCache = true
+            confirmedServerIds = setOf("tx_confirmed", "taka_joma_sub1"),
+            isFromCache = true,
+            allowRemoteDeleteForId = { it.startsWith("taka_joma_") }
         )
-        assertEquals(setOf("tx_remote", "tx_confirmed", "tx_offline"), mergedCache.map { it.id }.toSet())
+        assertEquals(
+            setOf("tx_remote", "tx_confirmed", "tx_offline", "taka_joma_sub1"),
+            mergedCache.map { it.id }.toSet()
+        )
     }
 
     @Test

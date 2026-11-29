@@ -276,14 +276,12 @@ class MemberAndPaymentStoreTest {
         assertEquals(1500.0, memberOnly[0].amount, 0.001)
         assertTrue(BangladeshBankDirectory.ALL_BANKS.size >= 40)
 
-        // Member cannot delete Admin's entry
+        // Neither Member nor Admin can delete submitted deposit entries
         store.deleteSubmission("tj_admin", requesterMemberId = "m_1")
-        assertEquals(2, store.loadAll().size)
-
-        // Member can delete own entry
         store.deleteSubmission("tj_1", requesterMemberId = "m_1")
-        assertEquals(0, store.loadForMember("m_1").size)
-        assertEquals(1, store.loadAll().size)
+        store.deleteSubmission("tj_1", requesterMemberId = null)
+        assertEquals(1, store.loadForMember("m_1").size)
+        assertEquals(2, store.loadAll().size)
     }
 
     @Test

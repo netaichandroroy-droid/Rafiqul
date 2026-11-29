@@ -41,7 +41,6 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContactPhone
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Share
@@ -131,7 +130,7 @@ fun MemberListScreen(
         onComplete: (Boolean) -> Unit
     ) -> Unit,
     onToggleActive: (memberId: String, isActive: Boolean) -> Unit,
-    onDeleteMember: (Member) -> Unit,
+    onDeleteMember: (Member) -> Unit = {},
     onResetPassword: ((Member) -> Unit)? = null,
     modifier: Modifier = Modifier,
     isSaving: Boolean = false,
@@ -142,10 +141,8 @@ fun MemberListScreen(
     var showEditorSheet by rememberSaveable { mutableStateOf(false) }
     var editingMemberId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingProfileMemberId by rememberSaveable { mutableStateOf<String?>(null) }
-    var deletingMemberId by rememberSaveable { mutableStateOf<String?>(null) }
     val editingMember = editingMemberId?.let { id -> members.firstOrNull { it.id == id } }
     val viewingProfileMember = viewingProfileMemberId?.let { id -> members.firstOrNull { it.id == id } }
-    val deletingMember = deletingMemberId?.let { id -> members.firstOrNull { it.id == id } }
 
     val displayedMembers = remember(members) {
         MemberSalesDuesCalculator.sortMembersByArea(members)
@@ -379,17 +376,16 @@ fun MemberListScreen(
                                         }
                                         TableVerticalBorder(borderColor)
 
-                                        Row(
+                                        Box(
                                             modifier = Modifier
                                                 .width(actionColWidth)
                                                 .fillMaxHeight()
                                                 .padding(horizontal = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceEvenly,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            contentAlignment = Alignment.Center
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(26.dp)
+                                                    .size(28.dp)
                                                     .clip(CircleShape)
                                                     .clickable {
                                                         editingMemberId = member.id
@@ -402,21 +398,6 @@ fun MemberListScreen(
                                                     imageVector = Icons.Outlined.Edit,
                                                     contentDescription = "Edit",
                                                     tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(26.dp)
-                                                    .clip(CircleShape)
-                                                    .clickable { deletingMemberId = member.id }
-                                                    .testTag("delete_member_${member.id}"),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.DeleteOutline,
-                                                    contentDescription = "Delete",
-                                                    tint = MaterialTheme.colorScheme.error,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
@@ -447,10 +428,6 @@ fun MemberListScreen(
             },
             onResetPassword = onResetPassword?.let { resetFn ->
                 { resetFn(target) }
-            },
-            onDelete = {
-                viewingProfileMemberId = null
-                deletingMemberId = target.id
             }
         )
     }
@@ -485,34 +462,6 @@ fun MemberListScreen(
                         showEditorSheet = false
                         editingMemberId = null
                     }
-                }
-            }
-        )
-    }
-
-    deletingMember?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deletingMemberId = null },
-            containerColor = CardSurfaceSolid,
-            titleContentColor = GlassTextPrimary,
-            textContentColor = GlassTextSecondary,
-            title = { Text("Delete Member?") },
-            text = { Text("${target.name} will be permanently removed from the member list.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteMember(target)
-                        deletingMemberId = null
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = ExpenseCrimson),
-                    modifier = Modifier.testTag("confirm_delete_member_button")
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingMemberId = null }) {
-                    Text("Cancel")
                 }
             }
         )
@@ -586,8 +535,7 @@ private fun MemberProfileDetailSheet(
     onDismiss: () -> Unit,
     onToggleActive: (Boolean) -> Unit,
     onEdit: () -> Unit,
-    onResetPassword: (() -> Unit)?,
-    onDelete: () -> Unit
+    onResetPassword: (() -> Unit)?
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -785,42 +733,25 @@ private fun MemberProfileDetailSheet(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Button(
+                        onClick = onEdit,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BrandHeroStart,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .hisab3DButtonSurface(accentColor = NeonCyan, cornerRadius = 12.dp)
                     ) {
-                        Button(
-                            onClick = onEdit,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = BrandHeroStart,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .hisab3DButtonSurface(accentColor = NeonCyan, cornerRadius = 12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Edit", fontWeight = FontWeight.Bold)
-                        }
-                        TextButton(
-                            onClick = onDelete,
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Delete")
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Edit", fontWeight = FontWeight.Bold)
                     }
 
                     if (!member.isDefaultPassword && member.code.isNotBlank() && onResetPassword != null) {

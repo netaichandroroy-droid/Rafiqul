@@ -169,13 +169,10 @@ class MonthlySalesStore(context: Context) {
                 tpPlusVat = record.tpPlusVat.coerceAtLeast(0.0)
             )
         }
+        val incomingIds = normalized.mapTo(HashSet()) { it.id }
         synchronized(storeLock) {
             val current = loadAllLocked()
-            val combined = if (replaceMonth) {
-                current.filterNot { it.yearMonth == yearMonth } + normalized
-            } else {
-                current + normalized
-            }
+            val combined = current.filterNot { it.id in incomingIds } + normalized
             val sorted = sortRecords(combined)
             return if (saveAllLocked(sorted)) {
                 Result.success(sorted)
@@ -216,25 +213,11 @@ class MonthlySalesStore(context: Context) {
     }
 
     fun deleteRecord(recordId: String): List<MonthlySalesRecord> {
-        synchronized(storeLock) {
-            val current = loadAllLocked()
-            val updated = current.filterNot { it.id == recordId }
-            if (updated.size != current.size) {
-                saveAllLocked(updated)
-            }
-            return updated
-        }
+        return loadAll()
     }
 
     fun clearMonth(yearMonth: String): List<MonthlySalesRecord> {
-        synchronized(storeLock) {
-            val current = loadAllLocked()
-            val updated = current.filterNot { it.yearMonth == yearMonth }
-            if (updated.size != current.size) {
-                saveAllLocked(updated)
-            }
-            return updated
-        }
+        return loadAll()
     }
 
     private fun sortRecords(list: List<MonthlySalesRecord>): List<MonthlySalesRecord> {

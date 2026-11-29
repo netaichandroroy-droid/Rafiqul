@@ -120,7 +120,6 @@ import com.example.model.TxType
 import com.example.ui.components.AppDataSuccessBanner
 import com.example.ui.components.AppFrostedGlassBackground
 import com.example.ui.components.AppGlassSnackbarHost
-import com.example.ui.components.DeleteTransactionDialog
 import com.example.ui.components.GlassTopBarContainer
 import com.example.ui.components.GlossyInnerMetricTile
 import com.example.ui.components.GlossyNeonIconOrb
@@ -280,7 +279,6 @@ fun HisabMainApp(
     var showModal by remember { mutableStateOf(false) }
     var modalInitialType by remember { mutableStateOf(TxType.EXPENSE) }
     var editingTransaction by remember { mutableStateOf<HisabTransaction?>(null) }
-    var deletingTransaction by remember { mutableStateOf<HisabTransaction?>(null) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showQuickAddMemberSheet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showMemberAppLinkDialog by remember { mutableStateOf(false) }
@@ -1170,7 +1168,6 @@ fun HisabMainApp(
                             onConnectCloudSync = onCloudSignIn,
                             onApproveMemberTakaJoma = viewModel::approveMemberTakaJoma,
                             onRejectMemberTakaJoma = viewModel::rejectMemberTakaJoma,
-                            onDeleteMemberTakaJoma = viewModel::deleteMemberTakaJoma,
                             onOpenMemberTakaJoma = {
                                 viewModel.selectTab(HisabTab.SETTINGS)
                                 viewModel.openSettingsSubPage(SettingsSubPage.MEMBER_TAKA_JOMA)
@@ -1182,7 +1179,6 @@ fun HisabMainApp(
                             memberTakaJomaList = takaJomaList,
                             onApproveMemberTakaJoma = viewModel::approveMemberTakaJoma,
                             onRejectMemberTakaJoma = viewModel::rejectMemberTakaJoma,
-                            onDeleteMemberTakaJoma = viewModel::deleteMemberTakaJoma,
                             onOpenMemberTakaJoma = {
                                 viewModel.selectTab(HisabTab.SETTINGS)
                                 viewModel.openSettingsSubPage(SettingsSubPage.MEMBER_TAKA_JOMA)
@@ -1356,7 +1352,6 @@ fun HisabMainApp(
                                 members = members,
                                 onSaveMember = viewModel::saveMember,
                                 onToggleActive = viewModel::toggleMemberActive,
-                                onDeleteMember = viewModel::deleteMember,
                                 onResetPassword = { member -> viewModel.resetMemberPassword(member.id) },
                                 isSaving = controls.isSaving,
                                 externalSaveError = controls.lastSaveError
@@ -1378,7 +1373,7 @@ fun HisabMainApp(
                                 adminMembers = members,
                                 isAdminMode = true,
                                 onSubmit = viewModel::submitMemberTakaJoma,
-                                onDeleteSubmission = viewModel::deleteMemberTakaJoma,
+                                onDeleteSubmission = {},
                                 isSaving = controls.isSaving,
                                 externalSaveError = controls.lastSaveError
                             )
@@ -1390,8 +1385,6 @@ fun HisabMainApp(
                                 onShiftMonth = viewModel::shiftSalesMonth,
                                 onUploadMonthSales = viewModel::uploadMonthlySales,
                                 onSaveSingleRecord = viewModel::saveMonthlySalesRecord,
-                                onDeleteRecord = viewModel::deleteMonthlySalesRecord,
-                                onClearMonth = viewModel::clearMonthlySales,
                                 onShowMessage = viewModel::showMessage,
                                 isSaving = controls.isSaving,
                                 externalSaveError = controls.lastSaveError
@@ -1533,17 +1526,6 @@ fun HisabMainApp(
                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("Member App Link", linkText))
                 viewModel.showMessage("Member mobile link copied")
             }
-        )
-    }
-
-    deletingTransaction?.let { target ->
-        DeleteTransactionDialog(
-            transaction = target,
-            onConfirm = {
-                viewModel.deleteTransaction(target)
-                deletingTransaction = null
-            },
-            onDismiss = { deletingTransaction = null }
         )
     }
 

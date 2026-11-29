@@ -261,34 +261,16 @@ class MemberTakaJomaStore(context: Context) {
         submissionId: String,
         requesterMemberId: String? = null
     ): Result<List<MemberTakaJoma>> {
-        synchronized(storeLock) {
-            val current = loadAllLocked()
-            val updated = sortSubmissions(
-                current.filterNot { item ->
-                    item.id == submissionId && (requesterMemberId == null || item.memberId == requesterMemberId)
-                }
-            )
-            if (updated.size != current.size && !saveAllLocked(updated)) {
-                return Result.failure(
-                    IllegalStateException("Could not delete deposit record from device storage.")
-                )
-            }
-            val scoped = if (requesterMemberId != null) {
-                updated.filter { it.memberId == requesterMemberId }
-            } else {
-                updated
-            }
-            return Result.success(scoped)
-        }
+        return Result.failure(
+            IllegalStateException("Submitted deposit data cannot be deleted.")
+        )
     }
 
     fun deleteSubmission(
         submissionId: String,
         requesterMemberId: String? = null
     ): List<MemberTakaJoma> {
-        return tryDeleteSubmission(submissionId, requesterMemberId).getOrElse {
-            if (requesterMemberId != null) loadForMember(requesterMemberId) else loadAll()
-        }
+        return if (requesterMemberId != null) loadForMember(requesterMemberId) else loadAll()
     }
 
     private fun sortSubmissions(list: List<MemberTakaJoma>): List<MemberTakaJoma> {

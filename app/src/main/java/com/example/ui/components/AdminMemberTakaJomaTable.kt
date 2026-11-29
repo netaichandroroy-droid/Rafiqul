@@ -78,7 +78,7 @@ private enum class TakaJomaStatusFilter {
 @Composable
 fun AdminMemberTakaJomaTableCard(
     submissions: List<MemberTakaJoma>,
-    onDeleteSubmission: (MemberTakaJoma) -> Unit,
+    onDeleteSubmission: (MemberTakaJoma) -> Unit = {},
     onApproveSubmission: ((MemberTakaJoma) -> Unit)? = null,
     onRejectSubmission: ((MemberTakaJoma) -> Unit)? = null,
     onOpenForm: (() -> Unit)? = null,
@@ -94,7 +94,6 @@ fun AdminMemberTakaJomaTableCard(
 
     var statusFilter by remember { mutableStateOf(TakaJomaStatusFilter.ALL) }
     var previewItem by remember { mutableStateOf<Pair<Int, MemberTakaJoma>?>(null) }
-    var deletingItem by remember { mutableStateOf<MemberTakaJoma?>(null) }
 
     val pendingEntries = remember(submissions) {
         submissions.filter { it.resolvedStatus == TakaJomaStatus.PENDING }
@@ -717,43 +716,6 @@ fun AdminMemberTakaJomaTableCard(
             confirmButton = {
                 TextButton(onClick = { previewItem = null }) {
                     Text("Close")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        previewItem = null
-                        deletingItem = item
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Delete")
-                }
-            }
-        )
-    }
-
-    deletingItem?.let { item ->
-        AlertDialog(
-            onDismissRequest = { deletingItem = null },
-            title = { Text("Delete deposit entry?") },
-            text = {
-                Text("${item.name} (${item.code}) — ${BanglaFormatters.formatBdt(item.amount)} will be permanently deleted.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteSubmission(item)
-                        deletingItem = null
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingItem = null }) {
-                    Text("Cancel")
                 }
             }
         )

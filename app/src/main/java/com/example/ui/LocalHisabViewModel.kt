@@ -713,34 +713,7 @@ class LocalHisabViewModel(
     }
 
     fun deleteTransaction(transaction: HisabTransaction) {
-        if (!isAdminSession) {
-            showMessage("Members are not allowed to delete transactions")
-            return
-        }
-        val isOwned = transaction.userId == DEFAULT_ADMIN_OWNER_ID || transaction.userId.isBlank()
-        if (!isOwned) return
-        val writeResult = localStore.updateAtomic { currentAll ->
-            currentAll.filterNot { it.id == transaction.id }
-        }
-        val updatedAll = writeResult.getOrNull()
-        if (updatedAll == null) {
-            showMessage("Could not delete transaction from device storage.")
-            return
-        }
-        allTransactions = updatedAll
-        _transactions.value = filterForOwner(updatedAll)
-        cloudSyncPrefs?.markPendingDelete(
-            CloudAutoSyncRepository.COL_TRANSACTIONS,
-            CloudAutoSyncRepository.sanitizeId(transaction.id)
-        )
-        pushCloudMutation { deleteTransaction(transaction.id) }
-        notifyAdminDataChanged()
-        _controls.update {
-            it.copy(
-                snackbarMessage = "Transaction deleted",
-                feedbackSequence = it.feedbackSequence + 1L
-            )
-        }
+        showMessage("Saved entries cannot be deleted. Data remains permanently saved.")
     }
 
     fun buildFullBackupJson(): String {
@@ -826,9 +799,10 @@ class LocalHisabViewModel(
             return true
         }
 
+        val effectiveMerge = true
         val currentLocalTx = localStore.loadAll()
         val backupTxIds = backup.transactions.mapTo(HashSet()) { it.id }
-        val mergedTx = if (mergeWithExistingLocal && currentLocalTx.isNotEmpty()) {
+        val mergedTx = if (effectiveMerge && currentLocalTx.isNotEmpty()) {
             backup.transactions + currentLocalTx.filterNot { it.id in backupTxIds }
         } else {
             backup.transactions
@@ -849,7 +823,7 @@ class LocalHisabViewModel(
 
         val currentLocalMembers = memberStore.loadAll()
         val backupMemberIds = backup.members.mapTo(HashSet()) { it.id }
-        val mergedMembers = if (mergeWithExistingLocal && currentLocalMembers.isNotEmpty()) {
+        val mergedMembers = if (effectiveMerge && currentLocalMembers.isNotEmpty()) {
             backup.members + currentLocalMembers.filterNot { it.id in backupMemberIds }
         } else {
             backup.members
@@ -866,7 +840,7 @@ class LocalHisabViewModel(
         takaJomaStore?.let { store ->
             val currentLocalTaka = store.loadAll()
             val backupTakaIds = backup.memberTakaJoma.mapTo(HashSet()) { it.id }
-            val mergedTaka = if (mergeWithExistingLocal && currentLocalTaka.isNotEmpty()) {
+            val mergedTaka = if (effectiveMerge && currentLocalTaka.isNotEmpty()) {
                 backup.memberTakaJoma + currentLocalTaka.filterNot { it.id in backupTakaIds }
             } else {
                 backup.memberTakaJoma
@@ -884,7 +858,7 @@ class LocalHisabViewModel(
         monthlySalesStore?.let { store ->
             val currentLocalSales = store.loadAll()
             val backupSalesIds = backup.monthlySales.mapTo(HashSet()) { it.id }
-            val mergedSales = if (mergeWithExistingLocal && currentLocalSales.isNotEmpty()) {
+            val mergedSales = if (effectiveMerge && currentLocalSales.isNotEmpty()) {
                 backup.monthlySales + currentLocalSales.filterNot { it.id in backupSalesIds }
             } else {
                 backup.monthlySales
@@ -1952,22 +1926,7 @@ class LocalHisabViewModel(
     }
 
     fun deleteMember(member: Member) {
-        if (!isAdminSession) return
-        val syncDocId = CloudAutoSyncRepository.sanitizeId(member.id)
-        cloudSyncPrefs?.markPendingDelete(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
-        val writeResult = memberStore.updateAtomic { currentMembers ->
-            currentMembers.filterNot { it.id == member.id }
-        }
-        val updated = writeResult.getOrNull()
-        if (writeResult.isFailure || updated == null) {
-            cloudSyncPrefs?.clearPendingDelete(CloudAutoSyncRepository.COL_MEMBERS, syncDocId)
-            showMessage("Could not delete member from device storage.")
-            return
-        }
-        _members.value = updated
-        pushCloudMutation { deleteMember(member.id) }
-        notifyAdminDataChanged()
-        showMessage("Member deleted")
+        showMessage("Member records cannot be deleted. Use Active switch to deactivate.")
     }
 
     fun setOnlinePaymentEnabled(enabled: Boolean) {
@@ -2249,38 +2208,7 @@ class LocalHisabViewModel(
     }
 
     fun deleteMemberTakaJoma(entry: MemberTakaJoma) {
-        if (!isAdminSession) {
-            showMessage("Members are not allowed to delete deposit records")
-            return
-        }
-        val store = takaJomaStore ?: return
-        val deleteResult = store.tryDeleteSubmission(
-            submissionId = entry.id,
-            requesterMemberId = null
-        )
-        if (deleteResult.isFailure) {
-            val msg = deleteResult.exceptionOrNull()?.localizedMessage
-                ?: "Could not delete deposit record from device storage."
-            _controls.update { it.copy(lastSaveError = msg) }
-            showMessage(msg)
-            return
-        }
-        removeLinkedTakaJomaTransaction(entry.id)
-        _takaJomaList.value = loadScopedTakaJoma()
-        cloudSyncPrefs?.markPendingDelete(
-            CloudAutoSyncRepository.COL_TAKA_JOMA,
-            CloudAutoSyncRepository.sanitizeId(entry.id)
-        )
-        cloudSyncPrefs?.markPendingDelete(
-            CloudAutoSyncRepository.COL_TRANSACTIONS,
-            CloudAutoSyncRepository.sanitizeId("${TAKA_JOMA_TX_PREFIX}${entry.id}")
-        )
-        pushCloudMutation {
-            deleteTakaJoma(entry.id)
-            deleteTransaction("${TAKA_JOMA_TX_PREFIX}${entry.id}")
-        }
-        notifyAdminDataChanged()
-        showMessage("Deposit record deleted")
+        showMessage("Submitted deposit data cannot be deleted. Data remains permanently saved.")
     }
 
     private fun upsertApprovedTakaJomaTransaction(
@@ -2344,24 +2272,13 @@ class LocalHisabViewModel(
             return
         }
         _controls.update { it.copy(isSaving = true, lastSaveError = null) }
-        val removedIds = if (replaceMonth) {
-            _monthlySales.value.filter { it.yearMonth == yearMonth }.map { it.id }
-        } else {
-            emptyList()
-        }
         store.tryUploadForMonth(
             yearMonth = yearMonth,
             newRecords = records,
-            replaceMonth = replaceMonth
+            replaceMonth = false
         ).onSuccess { updated ->
             _monthlySales.value = updated
             val monthRecords = updated.filter { it.yearMonth == yearMonth }
-            removedIds.forEach {
-                cloudSyncPrefs?.markPendingDelete(
-                    CloudAutoSyncRepository.COL_MONTHLY_SALES,
-                    CloudAutoSyncRepository.sanitizeId(it)
-                )
-            }
             monthRecords.forEach {
                 cloudSyncPrefs?.markPendingUpsert(
                     CloudAutoSyncRepository.COL_MONTHLY_SALES,
@@ -2369,7 +2286,6 @@ class LocalHisabViewModel(
                 )
             }
             pushCloudMutation {
-                removedIds.forEach { deleteMonthlySales(it) }
                 monthRecords.forEach { upsertMonthlySales(it) }
             }
             notifyAdminDataChanged()
@@ -2448,33 +2364,11 @@ class LocalHisabViewModel(
     }
 
     fun deleteMonthlySalesRecord(recordId: String) {
-        if (!isAdminSession) return
-        val store = monthlySalesStore ?: return
-        val updated = store.deleteRecord(recordId)
-        _monthlySales.value = updated
-        cloudSyncPrefs?.markPendingDelete(
-            CloudAutoSyncRepository.COL_MONTHLY_SALES,
-            CloudAutoSyncRepository.sanitizeId(recordId)
-        )
-        pushCloudMutation { deleteMonthlySales(recordId) }
-        notifyAdminDataChanged()
-        showMessage("Sales record deleted")
+        showMessage("Sales records cannot be deleted. Data remains permanently saved.")
     }
 
     fun clearMonthlySales(yearMonth: String) {
-        if (!isAdminSession) return
-        val store = monthlySalesStore ?: return
-        val removedIds = _monthlySales.value.filter { it.yearMonth == yearMonth }.map { it.id }
-        _monthlySales.value = store.clearMonth(yearMonth)
-        removedIds.forEach {
-            cloudSyncPrefs?.markPendingDelete(
-                CloudAutoSyncRepository.COL_MONTHLY_SALES,
-                CloudAutoSyncRepository.sanitizeId(it)
-            )
-        }
-        pushCloudMutation { removedIds.forEach { deleteMonthlySales(it) } }
-        notifyAdminDataChanged()
-        showMessage("Cleared all sales records for ${BanglaFormatters.formatBanglaMonth(yearMonth)}")
+        showMessage("Monthly sales records cannot be cleared. Data remains permanently saved.")
     }
 
     fun selectAiVoiceOption(option: FemaleAiVoiceOption) {
