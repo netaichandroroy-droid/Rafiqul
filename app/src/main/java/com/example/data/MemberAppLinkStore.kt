@@ -22,10 +22,12 @@ class MemberAppLinkStore(context: Context) {
             } else {
                 ""
             }
-            if (fromPrefs.isNotEmpty()) return fromPrefs
+            if (fromPrefs.isNotEmpty()) {
+                return if (isBlockedPreviewUrl(fromPrefs)) "" else fromPrefs
+            }
             if (!prefs.contains(KEY_DOWNLOAD_URL)) {
                 val fromVault = DurableLocalVault.getSection(appContext, VAULT_SECTION)?.trim().orEmpty()
-                if (fromVault.isNotEmpty()) {
+                if (fromVault.isNotEmpty() && !isBlockedPreviewUrl(fromVault)) {
                     prefs.edit(commit = true) { putString(KEY_DOWNLOAD_URL, fromVault) }
                     return fromVault
                 }
@@ -38,14 +40,27 @@ class MemberAppLinkStore(context: Context) {
         return getDownloadUrl().ifBlank { DEFAULT_MEMBER_APP_URL }
     }
 
+    fun buildWebsiteLaunchUrl(memberCode: String? = null): String {
+        val baseUrl = getEffectiveMemberLink()
+        val cleanCode = memberCode?.trim().orEmpty()
+        if (cleanCode.isEmpty()) return baseUrl
+        return runCatching {
+            baseUrl.toUri()
+                .buildUpon()
+                .appendQueryParameter("member", cleanCode)
+                .build()
+                .toString()
+        }.getOrDefault(baseUrl)
+    }
+
     fun buildMemberInviteText(memberCode: String? = null): String {
-        val link = getEffectiveMemberLink()
+        val link = buildWebsiteLaunchUrl(memberCode)
         val idLine = if (!memberCode.isNullOrBlank()) {
             "\nLogin ID: ${memberCode.trim()}\nPassword: ${memberCode.trim()} (or your updated password)"
         } else {
             "\nLogin rule: Use your member Code as both Login ID and initial Password."
         }
-        return "Member Mobile App & Login Link: $link$idLine"
+        return "Website & Member App Link: $link$idLine"
     }
 
     fun saveDownloadUrl(rawUrl: String): Result<String> {
@@ -57,12 +72,12 @@ class MemberAppLinkStore(context: Context) {
                 return if (prefsOk || vaultOk) {
                     Result.success("")
                 } else {
-                    Result.failure(IllegalStateException("Could not update download link in storage."))
+                    Result.failure(IllegalStateException("Could not update website link in storage."))
                 }
             }
             if (cleaned.any { it.isWhitespace() }) {
                 return Result.failure(
-                    IllegalArgumentException("Please enter a valid http:// or https:// download link.")
+                    IllegalArgumentException("Please enter a valid http:// or https:// website link.")
                 )
             }
             val hasExplicitScheme = HAS_SCHEME_REGEX.matches(cleaned) && !HOST_PORT_REGEX.matches(cleaned)
@@ -73,13 +88,18 @@ class MemberAppLinkStore(context: Context) {
             }
             if (!isValidHttpUrl(normalized)) {
                 return Result.failure(
-                    IllegalArgumentException("Please enter a valid http:// or https:// download link.")
+                    IllegalArgumentException("Please enter a valid http:// or https:// website link.")
+                )
+            }
+            if (isBlockedPreviewUrl(normalized)) {
+                return Result.failure(
+                    IllegalArgumentException("Internal preview URLs cannot be saved. Please enter a public website link.")
                 )
             }
             val prefsOk = prefs.edit().putString(KEY_DOWNLOAD_URL, normalized).commit()
             val vaultOk = DurableLocalVault.putSection(appContext, VAULT_SECTION, normalized)
             if (!prefsOk && !vaultOk) {
-                return Result.failure(IllegalStateException("Could not save download link to storage."))
+                return Result.failure(IllegalStateException("Could not save website link to storage."))
             }
             return Result.success(normalized)
         }
@@ -113,7 +133,8 @@ class MemberAppLinkStore(context: Context) {
 
     companion object {
         private val storeLock = Any()
-        const val DEFAULT_MEMBER_APP_URL = "https://ais-pre-ki27a5iyxvtqdalsscbv2a-223515846545.asia-east1.run.app"
+        const val DEFAULT_WEBSITE_URL = "https://netaichandroroy-droid.github.io/Netai-/"
+        const val DEFAULT_MEMBER_APP_URL = DEFAULT_WEBSITE_URL
         private const val PREFS_NAME = "hisab_member_app_link_prefs"
         private const val KEY_DOWNLOAD_URL = "member_app_download_url"
         private const val VAULT_SECTION = "member_app_download_url"
@@ -122,8 +143,21 @@ class MemberAppLinkStore(context: Context) {
         private val HAS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:.*")
         private val HOST_PORT_REGEX = Regex("^[a-zA-Z0-9.-]+:\\d+(/.*)?$")
 
+        fun isBlockedPreviewHost(host: String): Boolean {
+            val lower = host.trim().lowercase()
+            return (lower.startsWith("ais-pre-") || lower.startsWith("ais-dev-")) &&
+                lower.endsWith(".run.app")
+        }
+
+        fun isBlockedPreviewUrl(url: String): Boolean {
+            val host = runCatching { url.trim().toUri().host.orEmpty() }.getOrDefault("")
+            return host.isNotEmpty() && isBlockedPreviewHost(host)
+        }
+
         fun resolveDisplayUrl(customUrl: String): String {
-            return customUrl.trim().takeIf { isValidHttpUrl(it) } ?: DEFAULT_MEMBER_APP_URL
+            return customUrl.trim()
+                .takeIf { isValidHttpUrl(it) && !isBlockedPreviewUrl(it) }
+                ?: DEFAULT_MEMBER_APP_URL
         }
 
         fun isValidHttpUrl(url: String): Boolean {
@@ -150,6 +184,25 @@ class MemberAppLinkStore(context: Context) {
             }.getOrDefault(false)
         }
 
+        fun shareWebsiteLink(context: Context, websiteUrl: String): Boolean {
+            val effectiveUrl = resolveDisplayUrl(websiteUrl)
+            return runCatching {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Website & Member Portal Link")
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        "Website & Member Portal Link: $effectiveUrl\nLogin rule: Use your member Code as both Login ID and initial Password."
+                    )
+                }
+                val chooser = Intent.createChooser(intent, "Share Website Link").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+                true
+            }.getOrDefault(false)
+        }
+
         fun shareApkOrLink(context: Context, apkUri: Uri?, downloadUrl: String): Boolean {
             val effectiveUrl = resolveDisplayUrl(downloadUrl)
             return runCatching {
@@ -163,7 +216,7 @@ class MemberAppLinkStore(context: Context) {
                         )
                         putExtra(
                             Intent.EXTRA_TEXT,
-                            "Member Mobile App & Login Link: $effectiveUrl\nLogin rule: Use your member Code as both Login ID and initial Password."
+                            "Website & Member App Link: $effectiveUrl\nLogin rule: Use your member Code as both Login ID and initial Password."
                         )
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
@@ -172,7 +225,7 @@ class MemberAppLinkStore(context: Context) {
                         type = "text/plain"
                         putExtra(
                             Intent.EXTRA_TEXT,
-                            "Member Mobile App & Login Link: $effectiveUrl\nLogin rule: Use your member Code as both Login ID and initial Password."
+                            "Website & Member App Link: $effectiveUrl\nLogin rule: Use your member Code as both Login ID and initial Password."
                         )
                     }
                 }

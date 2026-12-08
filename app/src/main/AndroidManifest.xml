@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-feature
         android:name="android.hardware.telephony"
@@ -41,7 +42,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="ais-pre-ki27a5iyxvtqdalsscbv2a-223515846545.asia-east1.run.app" />
+                    android:host="netaichandroroy-droid.github.io"
+                    android:pathPrefix="/Netai-" />
             </intent-filter>
         </activity>
 

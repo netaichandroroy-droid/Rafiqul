@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
@@ -67,6 +68,7 @@ fun MemberProfileScreen(
     member: Member,
     transactionCount: Int,
     onOpenChangePassword: () -> Unit,
+    onOpenWebsiteView: () -> Unit = {},
     onLogout: () -> Unit,
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
     onToggleAutoUpdate: (Boolean) -> Unit = {},
@@ -226,6 +228,18 @@ fun MemberProfileScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                ProfileListDivider()
+
+                MemberActionListRow(
+                    icon = Icons.Outlined.Language,
+                    title = "Website View",
+                    subtitle = "Switch between mobile app and web portal",
+                    iconBg = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    titleColor = MaterialTheme.colorScheme.onSurface,
+                    onClick = onOpenWebsiteView,
+                    testTag = "member_profile_website_view_button"
+                )
                 ProfileListDivider()
 
                 MemberActionListRow(

@@ -27,8 +27,10 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +42,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -110,7 +113,8 @@ fun MemberMainApp(
     onToggleAutoUpdate: (Boolean) -> Unit = {},
     onCheckAppUpdate: () -> Unit = {},
     onCompleteAppUpdate: () -> Unit = {},
-    onOpenAppUpdateLink: (() -> Unit)? = null
+    onOpenAppUpdateLink: (() -> Unit)? = null,
+    onOpenWebsiteView: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val localStore = remember(context) { LocalTransactionStore(context) }
@@ -215,7 +219,8 @@ fun MemberMainApp(
             topBar = {
                 MemberTopAppBar(
                     member = activeMember,
-                    onProfileClick = { selectedTab = MemberTab.PROFILE }
+                    onProfileClick = { selectedTab = MemberTab.PROFILE },
+                    onOpenWebsiteView = onOpenWebsiteView
                 )
             },
             bottomBar = {
@@ -305,6 +310,7 @@ fun MemberMainApp(
                             member = activeMember,
                             transactionCount = transactions.size,
                             onOpenChangePassword = { showChangePasswordDialog = true },
+                            onOpenWebsiteView = onOpenWebsiteView,
                             onLogout = onMemberLogout,
                             appUpdateState = appUpdateState,
                             onToggleAutoUpdate = onToggleAutoUpdate,
@@ -369,30 +375,70 @@ fun MemberMainApp(
 @Composable
 private fun MemberTopAppBar(
     member: Member,
-    onProfileClick: () -> Unit
+    onProfileClick: () -> Unit,
+    onOpenWebsiteView: () -> Unit
 ) {
     GlassTopBarContainer {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onProfileClick)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            MemberAvatarView(
-                name = member.name,
-                photoPath = member.profilePhotoPath,
-                size = 36.dp
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = member.name,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onProfileClick)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MemberAvatarView(
+                    name = member.name,
+                    photoPath = member.profilePhotoPath,
+                    size = 36.dp
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = member.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = com.example.ui.theme.NeonCyan.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, com.example.ui.theme.NeonCyan.copy(alpha = 0.50f)),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenWebsiteView)
+                    .testTag("member_top_website_view_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Language,
+                        contentDescription = "Open Website View",
+                        tint = com.example.ui.theme.BrandDeep,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Web",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = com.example.ui.theme.BrandDeep,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

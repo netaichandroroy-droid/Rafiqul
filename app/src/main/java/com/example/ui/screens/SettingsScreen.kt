@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Payments
@@ -146,6 +147,7 @@ fun SettingsScreen(
     onOpenSalesUpload: () -> Unit = {},
     onOpenOnlinePayment: () -> Unit,
     onOpenAiCallCenter: () -> Unit = {},
+    onOpenWebsiteView: () -> Unit = {},
     onOpenMemberAppLink: () -> Unit = {},
     onOpenChangePassword: () -> Unit,
     onAppLogout: () -> Unit,
@@ -327,8 +329,21 @@ fun SettingsScreen(
                 SettingsListDivider()
 
                 SettingsListOptionRow(
+                    icon = Icons.Outlined.Language,
+                    title = "Website View",
+                    subtitle = "Open built-in or live web software portal",
+                    badgeText = "Web",
+                    badgeBg = onBg,
+                    badgeFg = onFg,
+                    iconGlowColor = NeonCyan,
+                    onClick = onOpenWebsiteView,
+                    testTag = "settings_website_view_item"
+                )
+                SettingsListDivider()
+
+                SettingsListOptionRow(
                     icon = Icons.Outlined.PhoneAndroid,
-                    title = "Member App Link",
+                    title = "Website & Member Link",
                     badgeText = if (memberAppDownloadUrl.isNotBlank()) "Custom" else "Ready",
                     badgeBg = MaterialTheme.colorScheme.primaryContainer,
                     badgeFg = MaterialTheme.colorScheme.primary,

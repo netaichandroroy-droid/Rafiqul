@@ -67,6 +67,53 @@ object MemberSalesDuesCalculator {
         )
     }
 
+    private fun designationHierarchyRank(rawDesignation: String): Int {
+        val norm = normalizeText(rawDesignation).lowercase()
+        return when {
+            norm.contains("asm") || norm.contains("assistant sales manager") -> 0
+            norm.contains("rsm") || norm.contains("regional sales manager") -> 1
+            norm.contains("rsc") || norm.contains("regional sales coordinator") -> 2
+            Regex("\\bam\\b").containsMatchIn(norm) || norm.contains("area manager") -> 3
+            norm.contains("mpo") || norm.contains("medical promotion") -> 4
+            norm.isNotEmpty() -> 5
+            else -> 6
+        }
+    }
+
+    fun compareByTeamHierarchy(
+        desigA: String,
+        areaA: String,
+        depotA: String,
+        nameA: String,
+        codeA: String,
+        desigB: String,
+        areaB: String,
+        depotB: String,
+        nameB: String,
+        codeB: String
+    ): Int {
+        val rankCmp = designationHierarchyRank(desigA).compareTo(designationHierarchyRank(desigB))
+        if (rankCmp != 0) return rankCmp
+
+        val cleanAreaA = normalizeText(areaA).lowercase()
+        val cleanAreaB = normalizeText(areaB).lowercase()
+        val areaEmptyCmp = cleanAreaA.isEmpty().compareTo(cleanAreaB.isEmpty())
+        if (areaEmptyCmp != 0) return areaEmptyCmp
+        val areaCmp = cleanAreaA.compareTo(cleanAreaB)
+        if (areaCmp != 0) return areaCmp
+
+        val cleanDepotA = normalizeText(depotA).lowercase()
+        val cleanDepotB = normalizeText(depotB).lowercase()
+        val depotEmptyCmp = cleanDepotA.isEmpty().compareTo(cleanDepotB.isEmpty())
+        if (depotEmptyCmp != 0) return depotEmptyCmp
+        val depotCmp = cleanDepotA.compareTo(cleanDepotB)
+        if (depotCmp != 0) return depotCmp
+
+        val nameCmp = normalizeText(nameA).lowercase().compareTo(normalizeText(nameB).lowercase())
+        if (nameCmp != 0) return nameCmp
+        return codeA.trim().lowercase().compareTo(codeB.trim().lowercase())
+    }
+
     fun matchesSalesRecord(
         record: MonthlySalesRecord,
         memberCode: String,

@@ -44,12 +44,14 @@ import com.example.auth.signOutFromGoogleCloud
 import com.example.auth.switchGoogleCloudAccount
 import com.example.data.AppAutoUpdateController
 import com.example.data.CloudAutoSyncRepository
+import com.example.data.MemberAppLinkStore
 import com.example.data.MemberLoginResult
 import com.example.data.MemberStore
 import com.example.ui.HisabMainApp
 import com.example.ui.MemberMainApp
 import com.example.ui.components.AppUpdateReadyBanner
 import com.example.ui.screens.AppLoginScreen
+import com.example.ui.screens.WebsitePortalScreen
 import com.example.ui.theme.HisabKhataTheme
 import kotlinx.coroutines.delay
 
@@ -125,6 +127,7 @@ fun AppContent(
     }
     val credentialStore = remember(context) { AppLockCredentialStore(context) }
     val memberStore = remember(context) { MemberStore(context) }
+    val memberAppLinkStore = remember(context) { MemberAppLinkStore(context) }
     val firebaseAuth = remember(context) { safeFirebaseAuth(context) }
     val appUpdateController = remember(context) { AppAutoUpdateController(context) }
     val appUpdateState by appUpdateController.state.collectAsStateWithLifecycle()
@@ -192,6 +195,7 @@ fun AppContent(
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var activeSession by remember { mutableStateOf(credentialStore.getActiveSession()) }
+    var isWebsiteMode by remember { mutableStateOf(false) }
 
     LaunchedEffect(firebaseAuth) {
         firebaseAuth?.authStateFlow()?.collect { user ->
@@ -346,86 +350,106 @@ fun AppContent(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        when (val session = activeSession) {
-            AppSession.LoggedOut -> {
-                AppLoginScreen(
-                    initialLoginId = initialLoginId,
-                    onLoginAttempt = { loginId, password ->
-                        if (credentialStore.login(loginId, password)) {
-                            activeSession = AppSession.Admin
-                            null
-                        } else {
-                            when (val memberResult = memberStore.verifyMemberLogin(loginId, password)) {
-                                is MemberLoginResult.Success -> {
-                                    credentialStore.loginAsMember(memberResult.member.id)
-                                    activeSession = AppSession.MemberUser(memberResult.member.id)
-                                    null
-                                }
-                                is MemberLoginResult.Inactive -> {
-                                    "Your member account is inactive. Please contact the admin."
-                                }
-                                MemberLoginResult.WrongPassword,
-                                MemberLoginResult.NotFound -> {
-                                    "Invalid Login ID or password."
+        if (isWebsiteMode) {
+            val activeMemberCode = when (val session = activeSession) {
+                is AppSession.MemberUser -> memberStore.findById(session.memberId)?.code
+                AppSession.LoggedOut -> initialLoginId.takeIf { it.isNotBlank() }
+                AppSession.Admin -> null
+            }
+            WebsitePortalScreen(
+                liveWebsiteUrl = memberAppLinkStore.getEffectiveMemberLink(),
+                memberCode = activeMemberCode,
+                activeSession = activeSession,
+                onSwitchToMobileMode = { isWebsiteMode = false },
+                onOpenExternalBrowser = { url ->
+                    MemberAppLinkStore.openUrlSafely(context, url)
+                }
+            )
+        } else {
+            when (val session = activeSession) {
+                AppSession.LoggedOut -> {
+                    AppLoginScreen(
+                        initialLoginId = initialLoginId,
+                        onOpenWebsiteView = { isWebsiteMode = true },
+                        onLoginAttempt = { loginId, password ->
+                            if (credentialStore.login(loginId, password)) {
+                                activeSession = AppSession.Admin
+                                null
+                            } else {
+                                when (val memberResult = memberStore.verifyMemberLogin(loginId, password)) {
+                                    is MemberLoginResult.Success -> {
+                                        credentialStore.loginAsMember(memberResult.member.id)
+                                        activeSession = AppSession.MemberUser(memberResult.member.id)
+                                        null
+                                    }
+                                    is MemberLoginResult.Inactive -> {
+                                        "Your member account is inactive. Please contact the admin."
+                                    }
+                                    MemberLoginResult.WrongPassword,
+                                    MemberLoginResult.NotFound -> {
+                                        "Invalid Login ID or password."
+                                    }
                                 }
                             }
                         }
-                    }
-                )
-            }
-            AppSession.Admin -> {
-                val adminSyncOwnerKey = uid.ifBlank { "local" }
-                key("admin") {
-                    HisabMainApp(
-                        credentialStore = credentialStore,
-                        onAppLogout = {
-                            credentialStore.logout()
-                            activeSession = AppSession.LoggedOut
-                        },
-                        cloudSyncRepository = cloudSyncRepository,
-                        syncOwnerUid = adminSyncOwnerKey,
-                        onCloudSignOut = handleCloudSignOut,
-                        isCloudSigningIn = isSigningIn,
-                        cloudAuthError = authError,
-                        onCloudSignIn = handleCloudSignIn,
-                        onSwitchCloudAccount = handleSwitchCloudAccount,
-                        appUpdateState = appUpdateState,
-                        onToggleAutoUpdate = handleToggleAutoUpdate,
-                        onCheckAppUpdate = handleCheckAppUpdate,
-                        onCompleteAppUpdate = handleCompleteAppUpdate,
-                        onOpenAppUpdateLink = handleOpenAppUpdateReleases,
-                        openAiCallCenterSignal = openAiCallCenterSignal,
-                        autoStartMondayCallsSignal = autoStartMondayCallsSignal
                     )
                 }
-            }
-            is AppSession.MemberUser -> {
-                val member = remember(session.memberId, remoteSyncTick) {
-                    memberStore.findById(session.memberId)?.takeIf { it.isActive }
-                }
-                if (member == null) {
-                    LaunchedEffect(session.memberId) {
-                        credentialStore.logout()
-                        activeSession = AppSession.LoggedOut
-                    }
-                } else {
-                    val memberSyncOwnerKey = uid.ifBlank { "local" }
-                    key("member_${session.memberId}") {
-                        MemberMainApp(
-                            initialMember = member,
+                AppSession.Admin -> {
+                    val adminSyncOwnerKey = uid.ifBlank { "local" }
+                    key("admin") {
+                        HisabMainApp(
                             credentialStore = credentialStore,
-                            onMemberLogout = {
+                            onAppLogout = {
                                 credentialStore.logout()
                                 activeSession = AppSession.LoggedOut
                             },
                             cloudSyncRepository = cloudSyncRepository,
-                            syncOwnerUid = memberSyncOwnerKey,
+                            syncOwnerUid = adminSyncOwnerKey,
+                            onCloudSignOut = handleCloudSignOut,
+                            isCloudSigningIn = isSigningIn,
+                            cloudAuthError = authError,
+                            onCloudSignIn = handleCloudSignIn,
+                            onSwitchCloudAccount = handleSwitchCloudAccount,
                             appUpdateState = appUpdateState,
                             onToggleAutoUpdate = handleToggleAutoUpdate,
                             onCheckAppUpdate = handleCheckAppUpdate,
                             onCompleteAppUpdate = handleCompleteAppUpdate,
-                            onOpenAppUpdateLink = handleOpenAppUpdateReleases
+                            onOpenAppUpdateLink = handleOpenAppUpdateReleases,
+                            onOpenWebsiteView = { isWebsiteMode = true },
+                            openAiCallCenterSignal = openAiCallCenterSignal,
+                            autoStartMondayCallsSignal = autoStartMondayCallsSignal
                         )
+                    }
+                }
+                is AppSession.MemberUser -> {
+                    val member = remember(session.memberId, remoteSyncTick) {
+                        memberStore.findById(session.memberId)?.takeIf { it.isActive }
+                    }
+                    if (member == null) {
+                        LaunchedEffect(session.memberId) {
+                            credentialStore.logout()
+                            activeSession = AppSession.LoggedOut
+                        }
+                    } else {
+                        val memberSyncOwnerKey = uid.ifBlank { "local" }
+                        key("member_${session.memberId}") {
+                            MemberMainApp(
+                                initialMember = member,
+                                credentialStore = credentialStore,
+                                onMemberLogout = {
+                                    credentialStore.logout()
+                                    activeSession = AppSession.LoggedOut
+                                },
+                                cloudSyncRepository = cloudSyncRepository,
+                                syncOwnerUid = memberSyncOwnerKey,
+                                appUpdateState = appUpdateState,
+                                onToggleAutoUpdate = handleToggleAutoUpdate,
+                                onCheckAppUpdate = handleCheckAppUpdate,
+                                onCompleteAppUpdate = handleCompleteAppUpdate,
+                                onOpenAppUpdateLink = handleOpenAppUpdateReleases,
+                                onOpenWebsiteView = { isWebsiteMode = true }
+                            )
+                        }
                     }
                 }
             }

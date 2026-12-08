@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Visibility
@@ -36,6 +37,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -85,6 +87,7 @@ import com.example.ui.theme.NeonCyan
 fun AppLoginScreen(
     onLoginAttempt: (loginId: String, password: String) -> String?,
     initialLoginId: String = "",
+    onOpenWebsiteView: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var loginId by remember(initialLoginId) { mutableStateOf(initialLoginId) }
@@ -243,6 +246,37 @@ fun AppLoginScreen(
                         text = "Sign In",
                         style = MaterialTheme.typography.labelLarge
                     )
+                }
+
+                if (onOpenWebsiteView != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenWebsiteView,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = NeonCyan.copy(alpha = 0.08f),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("app_login_website_view_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = "Open Website View",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Website View",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
                 }
             }
         }

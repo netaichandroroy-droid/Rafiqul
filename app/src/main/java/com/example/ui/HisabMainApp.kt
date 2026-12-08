@@ -45,8 +45,10 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -186,6 +188,7 @@ fun HisabMainApp(
     onCheckAppUpdate: () -> Unit = {},
     onCompleteAppUpdate: () -> Unit = {},
     onOpenAppUpdateLink: (() -> Unit)? = null,
+    onOpenWebsiteView: () -> Unit = {},
     openAiCallCenterSignal: Int = 0,
     autoStartMondayCallsSignal: Int = 0
 ) {
@@ -1063,6 +1066,7 @@ fun HisabMainApp(
                         viewModel.selectTab(HisabTab.SETTINGS)
                         viewModel.openSettingsSubPage(SettingsSubPage.MEMBER_LIST)
                     },
+                    onOpenWebsiteView = onOpenWebsiteView,
                     onAddMemberClick = { showQuickAddMemberSheet = true }
                 )
             },
@@ -1242,6 +1246,7 @@ fun HisabMainApp(
                                 onOpenSalesUpload = { viewModel.openSettingsSubPage(SettingsSubPage.SALES_UPLOAD) },
                                 onOpenOnlinePayment = { viewModel.openSettingsSubPage(SettingsSubPage.ONLINE_PAYMENT) },
                                 onOpenAiCallCenter = { viewModel.openSettingsSubPage(SettingsSubPage.AI_CALL_CENTER) },
+                                onOpenWebsiteView = onOpenWebsiteView,
                                 onOpenMemberAppLink = { showMemberAppLinkDialog = true },
                                 onOpenChangePassword = { showChangePasswordDialog = true },
                                 onAppLogout = {
@@ -1523,8 +1528,17 @@ fun HisabMainApp(
             },
             onCopyLink = { linkText ->
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Member App Link", linkText))
-                viewModel.showMessage("Member mobile link copied")
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Website Link", linkText))
+                viewModel.showMessage("Website link copied")
+            },
+            onShareLink = { linkText ->
+                if (!MemberAppLinkStore.shareWebsiteLink(context, linkText)) {
+                    viewModel.showMessage("Could not share website link")
+                }
+            },
+            onOpenWebsiteView = {
+                showMemberAppLinkDialog = false
+                onOpenWebsiteView()
             }
         )
     }
@@ -1616,7 +1630,9 @@ private fun MemberAppLinkConfigDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Result<Unit>,
     onShareApk: () -> Unit,
-    onCopyLink: (String) -> Unit
+    onCopyLink: (String) -> Unit,
+    onShareLink: (String) -> Unit,
+    onOpenWebsiteView: () -> Unit
 ) {
     val activeLink = MemberAppLinkStore.resolveDisplayUrl(currentUrl)
     var urlInput by remember(currentUrl) { mutableStateOf(currentUrl) }
@@ -1627,11 +1643,11 @@ private fun MemberAppLinkConfigDialog(
         containerColor = com.example.ui.theme.CardSurfaceSolid,
         titleContentColor = com.example.ui.theme.GlassTextPrimary,
         textContentColor = com.example.ui.theme.GlassTextSecondary,
-        title = { Text("Member Mobile Link (Login System)") },
+        title = { Text("Website & Member Link") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Members can open the link below and sign in using their Code (Login ID) and password.",
+                    text = "Members and admins can open this website link in the app or any browser and sign in using their Login ID / Code and password.",
                     style = MaterialTheme.typography.bodySmall,
                     color = com.example.ui.theme.GlassTextSecondary
                 )
@@ -1648,7 +1664,7 @@ private fun MemberAppLinkConfigDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Active Member Link:",
+                                text = "Active Website Link:",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = com.example.ui.theme.GlassTextSecondary
                             )
@@ -1674,6 +1690,19 @@ private fun MemberAppLinkConfigDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                        IconButton(
+                            onClick = { onShareLink(activeLink) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("dialog_share_website_link_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = "Share Website Link",
+                                tint = com.example.ui.theme.NeonCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
                 androidx.compose.material3.OutlinedTextField(
@@ -1682,8 +1711,8 @@ private fun MemberAppLinkConfigDialog(
                         urlInput = it
                         errorText = null
                     },
-                    label = { Text("Custom Link (Optional, https://...)") },
-                    placeholder = { Text(MemberAppLinkStore.DEFAULT_MEMBER_APP_URL) },
+                    label = { Text("Custom Website URL (Optional, https://...)") },
+                    placeholder = { Text(MemberAppLinkStore.DEFAULT_WEBSITE_URL) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = com.example.ui.components.hisabFormFieldColors(com.example.ui.theme.NeonCyan),
@@ -1699,12 +1728,32 @@ private fun MemberAppLinkConfigDialog(
                         color = com.example.ui.theme.ExpenseCrimson
                     )
                 }
-                androidx.compose.material3.OutlinedButton(
-                    onClick = onShareApk,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Share Member Link & APK")
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onOpenWebsiteView,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dialog_open_website_view_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Open Web", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onShareApk,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Share APK", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         },
@@ -1738,6 +1787,7 @@ private fun HisabTopAppBar(
     onBackFromSubPage: () -> Unit,
     onBackFromReportDetail: () -> Unit,
     onOpenMemberList: () -> Unit,
+    onOpenWebsiteView: () -> Unit,
     onAddMemberClick: () -> Unit
 ) {
     val isSettingsSubPage = selectedTab == HisabTab.SETTINGS && settingsSubPage != SettingsSubPage.MAIN
@@ -1798,6 +1848,20 @@ private fun HisabTopAppBar(
                     color = BrandDeep,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = onOpenWebsiteView,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("top_header_website_view_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Language,
+                    contentDescription = "Website View",
+                    tint = BrandDeep,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 

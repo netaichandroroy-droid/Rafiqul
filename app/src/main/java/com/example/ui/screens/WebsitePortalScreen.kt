@@ -17,9 +17,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -122,7 +125,7 @@ fun WebsitePortalScreen(
     }
 
     val resolvedLiveUrl = remember(liveWebsiteUrl, memberCode) {
-        appendMemberQuery(liveWebsiteUrl.ifBlank { MemberAppLinkStore.DEFAULT_WEBSITE_URL }, memberCode)
+        appendMemberQuery(MemberAppLinkStore.resolveDisplayUrl(liveWebsiteUrl), memberCode)
     }
     val resolvedLiveHost = remember(resolvedLiveUrl) {
         runCatching { resolvedLiveUrl.toUri().host?.lowercase() }.getOrNull().orEmpty()
@@ -265,117 +268,126 @@ fun WebsitePortalScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(6.dp))
 
-                    // PC / Desktop View Toggle
-                    Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (isDesktopView) NeonPurple.copy(alpha = 0.22f) else BrandDeep.copy(alpha = 0.08f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isDesktopView) NeonPurple.copy(alpha = 0.65f) else BrandDeep.copy(alpha = 0.16f)
-                        ),
+                    Row(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(11.dp))
-                            .clickable {
-                                val nextDesktop = !isDesktopView
-                                isDesktopView = nextDesktop
-                                val wv = webViewRef
-                                if (wv != null) {
-                                    val baseUa = defaultUserAgent ?: wv.settings.userAgentString
-                                    wv.settings.userAgentString = if (nextDesktop) DESKTOP_WEB_USER_AGENT else baseUa
-                                    val host = runCatching { wv.url?.toUri()?.host?.lowercase() }.getOrNull().orEmpty()
-                                    if (host == LOCAL_WEB_HOST || host == "netaichandroroy-droid.github.io") {
-                                        val mode = if (nextDesktop) "website" else "mobile"
-                                        wv.evaluateJavascript(
-                                            "window.__hisabSetLayoutMode && window.__hisabSetLayoutMode('$mode');",
-                                            null
-                                        )
-                                    } else {
-                                        wv.reload()
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // PC / Desktop View Toggle
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (isDesktopView) NeonPurple.copy(alpha = 0.22f) else BrandDeep.copy(alpha = 0.08f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDesktopView) NeonPurple.copy(alpha = 0.65f) else BrandDeep.copy(alpha = 0.16f)
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(11.dp))
+                                .clickable {
+                                    val nextDesktop = !isDesktopView
+                                    isDesktopView = nextDesktop
+                                    val wv = webViewRef
+                                    if (wv != null) {
+                                        val baseUa = defaultUserAgent ?: wv.settings.userAgentString
+                                        wv.settings.userAgentString = if (nextDesktop) DESKTOP_WEB_USER_AGENT else baseUa
+                                        val host = runCatching { wv.url?.toUri()?.host?.lowercase() }.getOrNull().orEmpty()
+                                        if (host == LOCAL_WEB_HOST ||
+                                            host == "netaichandroroy-droid.github.io" ||
+                                            (resolvedLiveHost.isNotEmpty() && host == resolvedLiveHost)
+                                        ) {
+                                            val mode = if (nextDesktop) "website" else "mobile"
+                                            wv.evaluateJavascript(
+                                                "window.__hisabSetLayoutMode && window.__hisabSetLayoutMode('$mode');",
+                                                null
+                                            )
+                                        } else {
+                                            wv.reload()
+                                        }
                                     }
                                 }
-                            }
-                            .testTag("website_desktop_mode_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("website_desktop_mode_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Computer,
-                                contentDescription = "Toggle PC View",
-                                tint = BrandDeep,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Computer,
+                                    contentDescription = "Toggle PC View",
+                                    tint = BrandDeep,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "PC",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrandDeep,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (useLiveWebsite) {
+                                NeonEmerald.copy(alpha = 0.16f)
+                            } else {
+                                NeonCyan.copy(alpha = 0.16f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (useLiveWebsite) NeonEmerald.copy(alpha = 0.45f) else NeonCyan.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(11.dp))
+                                .clickable { useLiveWebsite = !useLiveWebsite }
+                                .testTag("website_source_toggle_button")
+                        ) {
                             Text(
-                                text = "PC",
+                                text = if (useLiveWebsite) "Live" else "Built-in",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = BrandDeep,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                             )
                         }
-                    }
 
-                    Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(
+                            onClick = { webViewRef?.reload() },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("website_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Reload web software",
+                                tint = BrandDeep,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
 
-                    Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (useLiveWebsite) {
-                            NeonEmerald.copy(alpha = 0.16f)
-                        } else {
-                            NeonCyan.copy(alpha = 0.16f)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (useLiveWebsite) NeonEmerald.copy(alpha = 0.45f) else NeonCyan.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(11.dp))
-                            .clickable { useLiveWebsite = !useLiveWebsite }
-                            .testTag("website_source_toggle_button")
-                    ) {
-                        Text(
-                            text = if (useLiveWebsite) "Live" else "Built-in",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = BrandDeep,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { webViewRef?.reload() },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("website_refresh_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Reload web software",
-                            tint = BrandDeep,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { onOpenExternalBrowser(resolvedLiveUrl) },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("website_external_browser_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.OpenInBrowser,
-                            contentDescription = "Open in External Browser",
-                            tint = BrandDeep,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        IconButton(
+                            onClick = { onOpenExternalBrowser(resolvedLiveUrl) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("website_external_browser_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.OpenInBrowser,
+                                contentDescription = "Open in External Browser",
+                                tint = BrandDeep,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             }
