@@ -330,18 +330,28 @@ class MemberAndPaymentStoreTest {
         val linkStore = MemberAppLinkStore(context)
         assertEquals("", linkStore.getDownloadUrl())
 
-        // Invalid schemes rejected
+        // Invalid schemes & AI Studio internal preview hosts rejected
         assertTrue(linkStore.saveDownloadUrl("javascript:alert(1)").isFailure)
         assertTrue(linkStore.saveDownloadUrl("file:///sdcard/app.apk").isFailure)
+        assertTrue(
+            linkStore.saveDownloadUrl("https://ais-pre-udmde7ccwqqf7ogtmzgk34-749135334440.asia-southeast1.run.app").isFailure
+        )
+        assertEquals(
+            MemberAppLinkStore.DEFAULT_MEMBER_APP_URL,
+            MemberAppLinkStore.resolveDisplayUrl("https://ais-dev-abc.asia-southeast1.run.app")
+        )
 
         // Valid URL saved & normalized
         val saved = linkStore.saveDownloadUrl("example.com/member-app.apk")
         assertTrue(saved.isSuccess)
         assertEquals("https://example.com/member-app.apk", MemberAppLinkStore(context).getDownloadUrl())
 
-        // Clearing URL works
+        // Clearing URL restores default GitHub Pages website portal
         assertTrue(linkStore.saveDownloadUrl("").isSuccess)
         assertEquals("", MemberAppLinkStore(context).getDownloadUrl())
+        assertEquals(MemberAppLinkStore.DEFAULT_MEMBER_APP_URL, linkStore.getEffectiveMemberLink())
+        assertTrue(linkStore.buildWebsiteLaunchUrl("M 101").contains("member=M%20101"))
+        assertTrue(linkStore.buildMemberInviteText("M101").contains("?member=M101"))
     }
 
     @Test
@@ -883,3 +893,4 @@ class MemberAndPaymentStoreTest {
         assertTrue(LocalTransactionStore(context).loadAll().isEmpty())
     }
 }
+
